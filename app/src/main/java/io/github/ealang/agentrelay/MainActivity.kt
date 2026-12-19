@@ -186,8 +186,7 @@ class MainActivity : ComponentActivity() {
     /**
      * Notification permission is asked for here, the first time the server
      * is switched on, and nowhere else: the notification belongs to the
-     * webhook service, and someone using only the Pebble app never needs
-     * it.
+     * webhook service.
      */
     private fun toggleServer(wantOn: Boolean) {
         Config(this).enabled = wantOn

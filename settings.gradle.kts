@@ -7,8 +7,8 @@ pluginManagement {
 }
 
 plugins {
-    // Auto-provisions the JDK 21 the unit tests run on (the pebblekit2 jars
-    // are Java 21 bytecode). Lands in GRADLE_USER_HOME/jdks, so it persists.
+    // Auto-provisions the JDK the Kotlin toolchain asks for when the machine
+    // has none. Lands in GRADLE_USER_HOME/jdks, so it persists.
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 

@@ -35,9 +35,10 @@ import okhttp3.OkHttpClient
  * The agent: the Telegram delivery pipeline plus the optional webhook
  * listener. The two have independent reasons to run: the listener is up
  * while the user's toggle ([Config.enabled]) says so, and the pipeline is up
- * while either the listener is or the queue still holds work — a Pebble
- * dictation starts the service just to deliver, and once the queue is empty
- * (and the listener is off) the service stops itself. A foreground service is the only way to
+ * while either the listener is or the queue still holds work — a retry of
+ * failed messages, or a boot with messages stranded on disk, starts the
+ * service just to deliver, and once the queue is empty (and the listener is
+ * off) the service stops itself. A foreground service is the only way to
  * keep either alive on a modern Android — a plain background service is
  * killed within minutes.
  *
@@ -141,8 +142,8 @@ class AgentService : Service() {
             if (Config(this).enabled) {
                 attemptBind()
             } else {
-                // A delivery-only run: the Pebble ingress (or boot, with
-                // messages stranded on disk) started us just to drain.
+                // A delivery-only run: a retry (or boot, with messages
+                // stranded on disk) started us just to drain.
                 baseText = DELIVERING_TEXT
                 notify(baseText)
                 sendBroadcast(Intent(ACTION_STATE_CHANGED).setPackage(packageName))
@@ -282,8 +283,8 @@ class AgentService : Service() {
         if (report.blockedOn != null) gate?.arm()
         // A delivery-only run has exactly one job; when the queue is empty
         // (delivered, confirmed, or parked in failed/) the service is done.
-        // A racing enqueue is safe: the ingress always calls start() after
-        // enqueueing, and that intent recreates the service.
+        // A racing retry is safe: it calls start() after putting its items
+        // back, and that intent recreates the service.
         if (!Config(this).enabled && queueIsEmpty()) {
             stopSelf(latestStartId)
             return
@@ -330,10 +331,18 @@ class AgentService : Service() {
             // only ever creates), wake is thread-safe by design; a throw here
             // becomes the 500 that makes the sender retry.
             enqueue = { meta ->
-                val item = store?.enqueue(meta)
-                    ?: throw IllegalStateException("pipeline not started")
-                debugLog?.record("received", meta.client, item.name)
-                worker?.wake()
+                val queue = store ?: throw IllegalStateException("pipeline not started")
+                // A stamped message is admitted once: a sender that missed
+                // our answer sends the same stamp again, and the first copy
+                // may already be delivered. The repeat is answered like the
+                // original, since it *was* accepted.
+                val item = if (meta.recordedAtMs != 0L) queue.enqueueOnce(meta) else queue.enqueue(meta)
+                if (item == null) {
+                    debugLog?.record("duplicate", "${meta.client}, recorded at ${meta.recordedAtMs / 1000}")
+                } else {
+                    debugLog?.record("received", meta.client, item.name)
+                    worker?.wake()
+                }
             },
             // Runs on the stream's own thread, once per recording.
             transcribe = { listener ->
@@ -569,33 +578,6 @@ class AgentService : Service() {
             )
         }
 
-        /**
-         * Durable enqueue from the PebbleKit ingress — the second front door
-         * into the same pipeline the webhook feeds. Safe whether or not the
-         * service is up: enqueue only ever creates files, so a fresh store
-         * cannot collide with the running worker (the same reasoning that
-         * lets the webhook enqueue from NanoHTTPD's thread). Returns true
-         * once the item is on disk — the caller's Ack must mean that much.
-         */
-        fun enqueueExternal(context: Context, meta: Meta): Boolean = try {
-            val store = activeStore ?: MessageStore(context.filesDir)
-            val log = activeLog ?: DebugLog(context.filesDir)
-            // A stamped message is admitted once: the watch resends the same
-            // stamp when it misses our Ack, and the first copy may already
-            // be delivered. Ack the repeat all the same — it *was* accepted.
-            val item = if (meta.recordedAtMs != 0L) store.enqueueOnce(meta) else store.enqueue(meta)
-            if (item == null) {
-                log.record("duplicate", "${meta.client}, recorded at ${meta.recordedAtMs / 1000}")
-            } else {
-                log.record("received", meta.client, item.name)
-                activeWorker?.wake()
-            }
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "Enqueue from the Pebble ingress failed", e)
-            false
-        }
-
         /** Pending and failed counts for the UI, or null when stopped. */
         fun pipelineSnapshot(): Pair<Int, Int>? {
             val store = activeStore ?: return null
@@ -609,7 +591,7 @@ class AgentService : Service() {
         fun retryAllFailed(context: Context) {
             onPipeline(context) { store -> store.failed().forEach(store::retry) }
             // With the listener off there is no service to pick the items up:
-            // the ingress starts one after each enqueue, and a retry must too.
+            // so a retry has to start one.
             // onPipeline ran synchronously on the direct path, so the items
             // are on disk before the service comes up.
             if (activeWorker == null) start(context)

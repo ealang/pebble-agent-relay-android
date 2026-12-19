@@ -4,7 +4,10 @@ Android companion app for sending voice messages to a single AI agent via Telegr
 
 The same app supports both [Index](https://repebble.com/index) and Pebble:
 - **Index**: The app runs a webhook server locally on your phone. See in-app instructions.
-- **Pebble**: [watchapp](https://apps.repebble.com/69bcd8669ec641129e098dd3).
+- **Pebble**: [watchapp](https://apps.repebble.com/69bcd8669ec641129e098dd3). It talks to
+  the same local server: paste the server's token into the watchapp's settings. On watches
+  that can stream their microphone the app transcribes the audio itself, with your own
+  OpenAI API key, and the watch shows the text as you speak.
 
 Messages are buffered in case the phone is offline.
 
@@ -13,8 +16,9 @@ Download the [latest release](https://github.com/ealang/pebble-agent-relay-andro
 ## Using it
 
 The app walks you through connecting to Telegram and choosing the chat to
-deliver to. For Index, it lets you enable a private `127.0.0.1` endpoint to
-point the Index voice action at.
+deliver to. The *Index Webhook* tab switches on the private `127.0.0.1`
+endpoint that both the watchapp and the Index voice action use, and shows its
+port and token.
 
 ## Building
 

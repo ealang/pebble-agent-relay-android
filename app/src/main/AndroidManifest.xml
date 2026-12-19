@@ -17,7 +17,6 @@
          stored alongside it. With backups off, neither ever leaves the app's
          private sandbox, so plain SharedPreferences is sufficient protection. -->
     <application
-        android:name=".App"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -42,21 +41,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Delivers queued watch dictations to Telegram, and optionally keeps a loopback HTTP listener open for other apps on this phone to hand messages over." />
-        </service>
-
-        <!-- The PebbleKit 2 ingress. Exported with no permission by protocol
-             requirement: CoreApp finds companions by this intent-filter and
-             requests no permission, so adding one would silently break
-             delivery. The gate is in code instead — see PebbleIngressService
-             (caller package + signing-cert pin, watchapp UUID filter). -->
-        <service
-            android:name=".pebble.PebbleIngressService"
-            android:exported="true"
-            tools:ignore="ExportedService">
-            <intent-filter>
-                <action android:name="io.rebble.pebblekit2.RECEIVE_DATA_FROM_WATCH" />
-            </intent-filter>
+                android:value="Keeps a loopback HTTP listener open for the watchapp and other apps on this phone to hand messages over, and delivers the queued messages to Telegram." />
         </service>
 
         <!-- Not exported: BOOT_COMPLETED and MY_PACKAGE_REPLACED are protected
