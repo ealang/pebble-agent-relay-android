@@ -4,6 +4,7 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoWSD
 import fi.iki.elonen.NanoWSD.WebSocketFrame
 import fi.iki.elonen.NanoWSD.WebSocketFrame.CloseCode
+import io.github.ealang.agentrelay.pipeline.Meta
 import io.github.ealang.agentrelay.transcribe.Transcriber
 import java.io.File
 import java.io.IOException
@@ -25,9 +26,9 @@ import org.json.JSONObject
  * | client | `audio`  | `data`  | base64 of 16 kHz mono 16-bit little-endian PCM   |
  * | client | `ping`   |         | keeps the socket inside the listener's read timeout |
  * | server | `text`   | `text`  | everything heard so far, replacing the last one  |
- * | client | `end`    |         | the recording is over                            |
- * | server | `done`   | `text`  | the final text; the server then closes           |
- * | client | `cancel` |         | discard the recording                            |
+ * | client | `end`    |         | the recording is over, and is to be sent         |
+ * | server | `done`   | `text`  | the final text, now queued; the server then closes |
+ * | client | `cancel` |         | discard the recording; nothing is sent           |
  * | server | `error`  | `message` | what went wrong; the server then closes        |
  *
  * The microphone stream on the watch can stop and start again within one
@@ -37,6 +38,12 @@ import org.json.JSONObject
  * The audio goes to a [Transcriber] as it arrives, and what the transcriber
  * reports goes back to the client. After `end` the client keeps pinging
  * until `done` comes, which is when the final transcript has arrived.
+ *
+ * `end` is also the user's confirmation: the final transcript goes on the
+ * delivery queue here, and `done` means what the webhook's 200 means, durably
+ * queued. A recording with no speech in it queues nothing and still ends in
+ * `done`, with an empty text. `cancel` at any point before `done` discards
+ * the recording.
  *
  * The audio is also written to [recordings] as it arrives, so a recording
  * whose transcription failed is not lost with the connection.
@@ -48,11 +55,14 @@ internal class StreamSocket(
     /** Starts a transcriber, or returns null when none is set up. */
     private val transcribe: (Transcriber.Listener) -> Transcriber?,
     private val recordings: File?,
+    /** Durably queues the finished transcript; throws when it cannot. */
+    private val enqueue: (Meta) -> Unit,
 ) : NanoWSD.WebSocket(handshake), Transcriber.Listener {
 
     private var transcriber: Transcriber? = null
     private var recording: OutputStream? = null
     private var bytes = 0L
+    private var startedAtMs = 0L
 
     /** How the session ended, for the log; null while it is still going. */
     @Volatile
@@ -75,6 +85,7 @@ internal class StreamSocket(
             }
             transcriber = transcribe(this) ?: return fail("No OpenAI key set in the app")
             recording = openRecording()
+            startedAtMs = System.currentTimeMillis()
             reply(JSONObject().put("type", "ready"))
             return
         }
@@ -83,6 +94,9 @@ internal class StreamSocket(
             "ping" -> Unit
             "end" -> transcriber?.finish()
             "cancel" -> {
+                synchronized(this) {
+                    if (outcome == null) outcome = "cancelled"
+                }
                 transcriber?.cancel()
                 finish("cancelled", CloseCode.NormalClosure)
             }
@@ -112,8 +126,21 @@ internal class StreamSocket(
     }
 
     override fun onDone(text: String) {
-        reply(JSONObject().put("type", "done").put("text", text))
-        finish("done, ${text.length} characters", CloseCode.NormalClosure)
+        val final = text.trim()
+        // Synchronized with cancel, so a recording is never both.
+        synchronized(this) {
+            if (outcome != null) return
+            if (final.isNotEmpty()) {
+                try {
+                    enqueue(Meta(final, startedAtMs, CLIENT_NAME, System.currentTimeMillis()))
+                } catch (e: Exception) {
+                    return fail("Could not queue the message")
+                }
+            }
+            outcome = if (final.isEmpty()) "done, no speech" else "queued, ${final.length} characters"
+        }
+        reply(JSONObject().put("type", "done").put("text", final))
+        finish("done", CloseCode.NormalClosure)
     }
 
     override fun onError(message: String) = fail(message)
@@ -180,6 +207,9 @@ internal class StreamSocket(
     }
 
     companion object {
+        /** What a streamed recording reports as [Meta.client]. */
+        const val CLIENT_NAME = "pebble-watch"
+
         /** 16 kHz, 16-bit, mono. */
         private const val BYTES_PER_SECOND = 32000
 

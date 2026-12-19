@@ -31,7 +31,8 @@ class WebhookServerTest {
             bytes += pcm.size
             if (bytes == 16000) listener.onText("heard $bytes bytes")
         }
-        override fun finish() = listener.onDone("final $bytes bytes")
+        var finalText: String? = null
+        override fun finish() = listener.onDone(finalText ?: "final $bytes bytes")
         override fun cancel() {
             cancelled = true
         }
@@ -269,6 +270,37 @@ class WebhookServerTest {
         assertEquals("final 16000 bytes", done.getString("text"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals(16000L, recordings.listFiles()!!.single().length())
+        val meta = enqueued.single()
+        assertEquals("final 16000 bytes", meta.text)
+        assertEquals("pebble-watch", meta.client)
+        assertTrue(meta.recordedAtMs > 0)
+    }
+
+    @Test
+    fun `a recording with no speech ends in done and queues nothing`() {
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        assertEquals("ready", client.next().getString("type"))
+        transcribers.single().finalText = "  "
+        client.send(JSONObject().put("type", "end"))
+        val done = client.next()
+        assertEquals("done", done.getString("type"))
+        assertEquals("", done.getString("text"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(0, enqueued.size)
+    }
+
+    @Test
+    fun `a transcript that cannot be queued is an error, not done`() {
+        enqueueError = RuntimeException("disk full")
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        assertEquals("ready", client.next().getString("type"))
+        client.send(JSONObject().put("type", "end"))
+        val error = client.next()
+        assertEquals("error", error.getString("type"))
+        assertEquals("Could not queue the message", error.getString("message"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
     }
 
     @Test
@@ -291,6 +323,7 @@ class WebhookServerTest {
         client.send(JSONObject().put("type", "cancel"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
         assertTrue(transcribers.single().cancelled)
+        assertEquals(0, enqueued.size)
     }
 
     @Test

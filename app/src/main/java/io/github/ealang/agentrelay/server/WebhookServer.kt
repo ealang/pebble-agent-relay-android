@@ -32,7 +32,8 @@ class WebhookServer(
      * Durably admit one message — the orchestrator's `store.enqueue` +
      * `worker.wake()`, handed in as a lambda so the server knows nothing
      * about the pipeline. Throwing means "could not queue", answered with a
-     * 500 so the sender retries.
+     * 500 so the sender retries. A finished audio stream is admitted the
+     * same way, from the transcriber's thread.
      */
     private val enqueue: (Meta) -> Unit,
     /**
@@ -50,7 +51,7 @@ class WebhookServer(
     }
 
     override fun openWebSocket(handshake: IHTTPSession): WebSocket =
-        StreamSocket(handshake, token, log, transcribe, recordings)
+        StreamSocket(handshake, token, log, transcribe, recordings, enqueue)
 
     final override fun serve(session: IHTTPSession): Response {
         // A browser-style client cannot put a header on a WebSocket, so the
