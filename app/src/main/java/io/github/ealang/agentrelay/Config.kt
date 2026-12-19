@@ -3,7 +3,6 @@ package io.github.ealang.agentrelay
 import android.content.Context
 import android.util.Base64
 import androidx.core.content.edit
-import io.github.ealang.agentrelay.server.WebhookServer
 import java.security.SecureRandom
 
 /**
@@ -30,7 +29,7 @@ class Config(context: Context) {
 
     /** The webhook listener's port, bound at service start; changing it restarts the service. */
     var port: Int
-        get() = prefs.getInt(KEY_PORT, WebhookServer.PORT)
+        get() = prefs.getInt(KEY_PORT, BuildConfig.DEFAULT_PORT)
         set(value) = prefs.edit { putInt(KEY_PORT, value) }
 
     var token: String

@@ -171,9 +171,6 @@ class WebhookServer(
         /** The watchapp's audio stream: a WebSocket upgrade on the same port. */
         const val STREAM_PATH = "/stream"
 
-        /** The default port; the config value is what a running listener binds. */
-        const val PORT = 8911
-
         /** Reject request bodies past this; the watch sends ~100 KB. */
         const val MAX_BODY_BYTES = 25L * 1024 * 1024
     }

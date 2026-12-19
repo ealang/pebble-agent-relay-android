@@ -45,6 +45,8 @@ android {
         versionCode = 2
         versionName = "1.0.1"
 
+        manifestPlaceholders["appLabel"] = "Agent Relay"
+        buildConfigField("int", "DEFAULT_PORT", "8911")
         buildConfigField("int", "TELEGRAM_API_ID", "$telegramApiId")
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
     }
@@ -63,6 +65,12 @@ android {
     buildTypes {
         getByName("debug") {
             isMinifyEnabled = false
+            // A debug build is its own app, so it installs beside a release
+            // one. It has its own data, and its listener defaults to another
+            // port so both can run.
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "Agent Relay (debug)"
+            buildConfigField("int", "DEFAULT_PORT", "8912")
             // Dev APKs carry only the ABIs named in DEV_ABIS (comma-separated,
             // from local.properties) — a development phone has one ABI, and
             // every extra TDLib copy is ~30 MB of install for nothing.
