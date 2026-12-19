@@ -131,6 +131,8 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
+    // The watchapp's audio stream is a WebSocket on the same listener.
+    implementation("org.nanohttpd:nanohttpd-websocket:2.3.1")
 
     // PebbleKit Android 2: CoreApp binds to our exported listener service and
     // delivers watchapp messages over AIDL. "client" is the companion-app side.

@@ -2,15 +2,19 @@ package io.github.ealang.agentrelay.server
 
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoWSD
 import io.github.ealang.agentrelay.pipeline.Meta
 import java.io.ByteArrayInputStream
 import org.json.JSONObject
 
 /**
- * The webhook receiver, this app's only listener. Its one caller is on this
- * same phone, so it listens on loopback only, and its whole job is to get
- * the message onto flash and answer fast: 200 means "durably queued", never
- * "delivered".
+ * The webhook receiver, this app's only listener. Its callers are on this
+ * same phone, so it listens on loopback only. For a webhook its whole job is
+ * to get the message onto flash and answer fast: 200 means "durably queued",
+ * never "delivered".
+ *
+ * The same listener upgrades [STREAM_PATH] to a WebSocket for the watchapp's
+ * audio stream; see [StreamSocket].
  *
  * The token is a nice-to-have on top of loopback isolation, not the primary
  * defence — but it keeps any other local app from posting into the chat.
@@ -29,13 +33,22 @@ class WebhookServer(
      * 500 so the sender retries.
      */
     private val enqueue: (Meta) -> Unit,
-) : NanoHTTPD(BIND, port) {
+) : NanoWSD(BIND, port) {
 
     init {
         serverSocketFactory = ServerSocketFactory { ResilientServerSocket(onDied, log) }
     }
 
+    override fun openWebSocket(handshake: IHTTPSession): WebSocket =
+        StreamSocket(handshake, token, log)
+
     final override fun serve(session: IHTTPSession): Response {
+        // A browser-style client cannot put a header on a WebSocket, so the
+        // stream authenticates in its first message instead; see StreamSocket.
+        if (isWebsocketRequested(session) && path(session) == STREAM_PATH) {
+            log("${session.method} ${session.uri} → WebSocket")
+            return super.serve(session)
+        }
         val response = handle(session)
         // One line per request, with the reason when it was turned away:
         // a wrong token, a recording-only payload and a mistyped path are
@@ -47,12 +60,12 @@ class WebhookServer(
     }
 
     private fun handle(session: IHTTPSession): Response {
-        val uri = session.uri.trimEnd('/').ifEmpty { "/" }
+        val uri = path(session)
 
         // Unknown paths 404 before auth is checked — a probe of the wrong
-        // port learns "not here" rather than "token needed". This is the
-        // only path; there is no unauthenticated endpoint at all.
-        if (uri != PATH) {
+        // port learns "not here" rather than "token needed". There is no
+        // unauthenticated endpoint at all.
+        if (uri != PATH && uri != STREAM_PATH) {
             return reject(Response.Status.NOT_FOUND, "Not found: $uri", "no such path")
         }
 
@@ -65,8 +78,16 @@ class WebhookServer(
             return reject(Response.Status.UNAUTHORIZED, "Unauthorized", "wrong token")
         }
 
+        if (uri == STREAM_PATH) {
+            // A plain request to the stream path: the watchapp asks this when
+            // its WebSocket would not open, to tell "cannot reach the app"
+            // from "can reach it, but not by WebSocket".
+            return json(Response.Status.OK, JSONObject().put("status", "reachable"))
+        }
         return webhook(session)
     }
+
+    private fun path(session: IHTTPSession): String = session.uri.trimEnd('/').ifEmpty { "/" }
 
     private fun webhook(session: IHTTPSession): Response {
         if (session.method != Method.POST) {
@@ -117,21 +138,6 @@ class WebhookServer(
         }
     }
 
-    /**
-     * Compares without an early return, so the time taken doesn't reveal how
-     * many leading characters of a guess were right.
-     */
-    private fun constantTimeEquals(a: String, b: String): Boolean {
-        val x = a.toByteArray()
-        val y = b.toByteArray()
-        if (x.size != y.size) return false
-        var diff = 0
-        for (i in x.indices) {
-            diff = diff or (x[i].toInt() xor y[i].toInt())
-        }
-        return diff == 0
-    }
-
     private fun json(status: Response.Status, body: JSONObject): Response =
         newFixedLengthResponse(status, "application/json", body.toString())
 
@@ -162,10 +168,28 @@ class WebhookServer(
          */
         const val BIND = "127.0.0.1"
 
+        /** The watchapp's audio stream: a WebSocket upgrade on the same port. */
+        const val STREAM_PATH = "/stream"
+
         /** The default port; the config value is what a running listener binds. */
         const val PORT = 8911
 
         /** Reject request bodies past this; the watch sends ~100 KB. */
         const val MAX_BODY_BYTES = 25L * 1024 * 1024
     }
+}
+
+/**
+ * Compares without an early return, so the time taken doesn't reveal how
+ * many leading characters of a guess were right.
+ */
+internal fun constantTimeEquals(a: String, b: String): Boolean {
+    val x = a.toByteArray()
+    val y = b.toByteArray()
+    if (x.size != y.size) return false
+    var diff = 0
+    for (i in x.indices) {
+        diff = diff or (x[i].toInt() xor y[i].toInt())
+    }
+    return diff == 0
 }

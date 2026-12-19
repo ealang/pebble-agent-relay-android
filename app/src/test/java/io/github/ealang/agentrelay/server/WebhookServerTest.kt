@@ -173,4 +173,113 @@ class WebhookServerTest {
         assertTrue(logged[0].startsWith("GET /nope"))
         assertTrue(logged[1].startsWith("POST /index"))
     }
+
+    // --- The audio stream ---------------------------------------------------
+
+    /** A WebSocket client that collects the server's messages. */
+    private class StreamClient(port: Int) : java.net.http.WebSocket.Listener {
+        val messages = java.util.concurrent.LinkedBlockingQueue<JSONObject>()
+        val closed = java.util.concurrent.CountDownLatch(1)
+        private val partial = StringBuilder()
+        val socket: java.net.http.WebSocket = java.net.http.HttpClient.newHttpClient()
+            .newWebSocketBuilder()
+            .buildAsync(java.net.URI("ws://127.0.0.1:$port/stream"), this)
+            .get(5, java.util.concurrent.TimeUnit.SECONDS)
+
+        override fun onText(
+            webSocket: java.net.http.WebSocket,
+            data: CharSequence,
+            last: Boolean,
+        ): java.util.concurrent.CompletionStage<*>? {
+            partial.append(data)
+            if (last) {
+                messages += JSONObject(partial.toString())
+                partial.setLength(0)
+            }
+            webSocket.request(1)
+            return null
+        }
+
+        override fun onClose(
+            webSocket: java.net.http.WebSocket,
+            statusCode: Int,
+            reason: String,
+        ): java.util.concurrent.CompletionStage<*>? {
+            closed.countDown()
+            return null
+        }
+
+        override fun onError(webSocket: java.net.http.WebSocket, error: Throwable) {
+            closed.countDown()
+        }
+
+        fun send(json: JSONObject) {
+            socket.sendText(json.toString(), true).get(5, java.util.concurrent.TimeUnit.SECONDS)
+        }
+
+        fun next(): JSONObject =
+            messages.poll(5, java.util.concurrent.TimeUnit.SECONDS) ?: error("no message from the server")
+    }
+
+    private fun audio(seconds: Double): JSONObject {
+        val pcm = ByteArray((seconds * 32000).toInt())
+        return JSONObject().put("type", "audio")
+            .put("data", java.util.Base64.getEncoder().encodeToString(pcm))
+    }
+
+    @Test
+    fun `a stream reports the audio it received and ends with done`() {
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        assertEquals("ready", client.next().getString("type"))
+
+        repeat(5) { client.send(audio(0.1)) }
+        val text = client.next()
+        assertEquals("text", text.getString("type"))
+        assertEquals("Phone heard 0.5 s in 5 chunks", text.getString("text"))
+
+        client.send(JSONObject().put("type", "ping"))
+        client.send(audio(0.1))
+        client.send(JSONObject().put("type", "end"))
+        val done = client.next()
+        assertEquals("done", done.getString("type"))
+        assertEquals("Phone heard 0.6 s in 6 chunks", done.getString("text"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `a stream with the wrong token is refused and closed`() {
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", "wrong"))
+        val error = client.next()
+        assertEquals("error", error.getString("type"))
+        assertEquals("wrong token", error.getString("message"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `audio before hello is refused`() {
+        val client = StreamClient(port)
+        client.send(audio(0.1))
+        assertEquals("error", client.next().getString("type"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `a plain request to the stream path says the app is reachable`() {
+        val (code, body) = request("/stream", method = "GET")
+        assertEquals(200, code)
+        assertEquals("reachable", body.getString("status"))
+        assertEquals(401, request("/stream", method = "GET", auth = null).first)
+    }
+
+    @Test
+    fun `a WebSocket to any other path is not upgraded`() {
+        val failed = runCatching {
+            java.net.http.HttpClient.newHttpClient().newWebSocketBuilder()
+                .buildAsync(java.net.URI("ws://127.0.0.1:$port/index"), object : java.net.http.WebSocket.Listener {})
+                .get(5, java.util.concurrent.TimeUnit.SECONDS)
+        }.isFailure
+        assertTrue(failed)
+    }
 }

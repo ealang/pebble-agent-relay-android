@@ -126,6 +126,13 @@ class PebbleIngressService : BasePebbleListenerService() {
             Log.w(TAG, "Nacked a message from foreign watchapp $watchappUUID")
             return ReceiveResult.Nack
         }
+        if (PebbleContract.KEY_TRANSCRIPT !in data) {
+            // The watch also talks to its own phone-side JavaScript (audio
+            // stream control), and CoreApp hands those messages to us too.
+            // They are not ours to refuse: a Nack here would fail the send
+            // on the watch.
+            return ReceiveResult.Ack
+        }
         val text = extractTranscript(data) ?: run {
             Log.w(TAG, "Nacked a message with no usable transcript")
             return ReceiveResult.Nack
