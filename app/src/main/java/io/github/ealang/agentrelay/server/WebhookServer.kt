@@ -73,7 +73,7 @@ class WebhookServer(
         // Unknown paths 404 before auth is checked — a probe of the wrong
         // port learns "not here" rather than "token needed". There is no
         // unauthenticated endpoint at all.
-        if (uri != PATH && uri != STREAM_PATH) {
+        if (uri != PATH) {
             return reject(Response.Status.NOT_FOUND, "Not found: $uri", "no such path")
         }
 
@@ -86,12 +86,6 @@ class WebhookServer(
             return reject(Response.Status.UNAUTHORIZED, "Unauthorized", "wrong token")
         }
 
-        if (uri == STREAM_PATH) {
-            // A plain request to the stream path: the watchapp asks this when
-            // its WebSocket would not open, to tell "cannot reach the app"
-            // from "can reach it, but not by WebSocket".
-            return json(Response.Status.OK, JSONObject().put("status", "reachable"))
-        }
         return webhook(session)
     }
 

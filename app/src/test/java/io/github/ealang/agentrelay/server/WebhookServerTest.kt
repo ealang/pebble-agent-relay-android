@@ -352,11 +352,8 @@ class WebhookServerTest {
     }
 
     @Test
-    fun `a plain request to the stream path says the app is reachable`() {
-        val (code, body) = request("/stream", method = "GET")
-        assertEquals(200, code)
-        assertEquals("reachable", body.getString("status"))
-        assertEquals(401, request("/stream", method = "GET", auth = null).first)
+    fun `a plain request to the stream path is not found`() {
+        assertEquals(404, request("/stream", method = "GET").first)
     }
 
     @Test
