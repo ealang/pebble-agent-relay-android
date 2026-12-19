@@ -28,7 +28,6 @@ import io.github.ealang.agentrelay.server.WebhookServer
 import io.github.ealang.agentrelay.telegram.TelegramDelivery
 import io.github.ealang.agentrelay.telegram.TelegramEngine
 import io.github.ealang.agentrelay.transcribe.OpenAiTranscriber
-import java.io.File
 import okhttp3.OkHttpClient
 
 /**
@@ -350,7 +349,6 @@ class AgentService : Service() {
                     OpenAiTranscriber(openAi, key, listener)
                 }
             },
-            recordings = File(filesDir, "stream-audio"),
         )
         try {
             // daemon=false: the socket should outlive the thread that made it.

@@ -6,9 +6,7 @@ import fi.iki.elonen.NanoWSD.WebSocketFrame
 import fi.iki.elonen.NanoWSD.WebSocketFrame.CloseCode
 import io.github.ealang.agentrelay.pipeline.Meta
 import io.github.ealang.agentrelay.transcribe.Transcriber
-import java.io.File
 import java.io.IOException
-import java.io.OutputStream
 import java.util.Base64
 import org.json.JSONObject
 
@@ -45,8 +43,8 @@ import org.json.JSONObject
  * `done`, with an empty text. `cancel` at any point before `done` discards
  * the recording.
  *
- * The audio is also written to [recordings] as it arrives, so a recording
- * whose transcription failed is not lost with the connection.
+ * The audio itself is never kept: it passes through to the transcriber and
+ * is gone with the connection.
  */
 internal class StreamSocket(
     handshake: IHTTPSession,
@@ -54,13 +52,11 @@ internal class StreamSocket(
     private val log: (String) -> Unit,
     /** Starts a transcriber, or returns null when none is set up. */
     private val transcribe: (Transcriber.Listener) -> Transcriber?,
-    private val recordings: File?,
     /** Durably queues the finished transcript; throws when it cannot. */
     private val enqueue: (Meta) -> Unit,
 ) : NanoWSD.WebSocket(handshake), Transcriber.Listener {
 
     private var transcriber: Transcriber? = null
-    private var recording: OutputStream? = null
     private var bytes = 0L
     private var startedAtMs = 0L
 
@@ -84,7 +80,6 @@ internal class StreamSocket(
                 return fail(if (type == "hello") "wrong token" else "hello expected first")
             }
             transcriber = transcribe(this) ?: return fail("No OpenAI key set in the app")
-            recording = openRecording()
             startedAtMs = System.currentTimeMillis()
             reply(JSONObject().put("type", "ready"))
             return
@@ -111,11 +106,6 @@ internal class StreamSocket(
             return fail("audio is not base64")
         }
         bytes += pcm.size
-        try {
-            recording?.write(pcm)
-        } catch (e: IOException) {
-            recording = null
-        }
         transcriber?.audio(pcm)
     }
 
@@ -172,29 +162,9 @@ internal class StreamSocket(
         }
     }
 
-    /**
-     * A new file for this session's audio. Only the last few are kept: they
-     * are a safety net for a failed transcription, not an archive.
-     */
-    private fun openRecording(): OutputStream? = try {
-        recordings?.let { dir ->
-            dir.mkdirs()
-            dir.listFiles().orEmpty().sortedByDescending { it.name }
-                .drop(KEPT_RECORDINGS - 1).forEach { it.delete() }
-            File(dir, "${System.currentTimeMillis()}.pcm").outputStream().buffered()
-        }
-    } catch (e: IOException) {
-        null
-    }
-
     override fun onClose(code: CloseCode?, reason: String?, initiatedByRemote: Boolean) {
         // Covers the client vanishing mid-recording; a no-op otherwise.
         transcriber?.cancel()
-        try {
-            recording?.close()
-        } catch (e: IOException) {
-            // Nothing to do about a recording that would not flush.
-        }
         val tenths = bytes / (BYTES_PER_SECOND / 10)
         log("stream closed — ${outcome ?: "abandoned"}, ${tenths / 10}.${tenths % 10} s of audio")
     }
@@ -212,8 +182,6 @@ internal class StreamSocket(
 
         /** 16 kHz, 16-bit, mono. */
         private const val BYTES_PER_SECOND = 32000
-
-        private const val KEPT_RECORDINGS = 3
 
         /** A close frame's reason is capped at 123 bytes. */
         private const val MAX_CLOSE_REASON = 60

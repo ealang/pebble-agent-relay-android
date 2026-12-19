@@ -40,7 +40,6 @@ class WebhookServerTest {
 
     private val transcribers = java.util.concurrent.CopyOnWriteArrayList<FakeTranscriber>()
     private var haveTranscriber = true
-    private val recordings = java.nio.file.Files.createTempDirectory("stream-audio").toFile()
 
     private var port = 0
     private lateinit var server: WebhookServer
@@ -60,7 +59,6 @@ class WebhookServerTest {
             transcribe = { listener ->
                 if (haveTranscriber) FakeTranscriber(listener).also { transcribers += it } else null
             },
-            recordings = recordings,
         )
         server.start()
     }
@@ -68,7 +66,6 @@ class WebhookServerTest {
     @After
     fun stop() {
         server.stop()
-        recordings.deleteRecursively()
     }
 
     private fun request(
@@ -269,7 +266,6 @@ class WebhookServerTest {
         assertEquals("done", done.getString("type"))
         assertEquals("final 16000 bytes", done.getString("text"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(16000L, recordings.listFiles()!!.single().length())
         val meta = enqueued.single()
         assertEquals("final 16000 bytes", meta.text)
         assertEquals("pebble-watch", meta.client)
@@ -335,19 +331,6 @@ class WebhookServerTest {
         assertEquals("error", error.getString("type"))
         assertEquals("No OpenAI key set in the app", error.getString("message"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
-    }
-
-    @Test
-    fun `only the last few recordings are kept`() {
-        repeat(5) {
-            val client = StreamClient(port)
-            client.send(JSONObject().put("type", "hello").put("token", token))
-            assertEquals("ready", client.next().getString("type"))
-            client.send(JSONObject().put("type", "cancel"))
-            assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            Thread.sleep(5) // file names are millisecond timestamps
-        }
-        assertEquals(3, recordings.listFiles()!!.size)
     }
 
     @Test
