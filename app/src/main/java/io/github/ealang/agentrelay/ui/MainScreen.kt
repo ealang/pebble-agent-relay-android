@@ -89,6 +89,7 @@ class ScreenActions(
     val searchChats: (query: String, onResult: (Result<List<TelegramEngine.ChatHit>>) -> Unit) -> Unit,
     val pickChat: (TelegramEngine.ChatHit) -> Unit,
     val saveSignature: (String) -> Unit,
+    val saveOpenAiKey: (String) -> Unit,
     val retryAllFailed: () -> Unit,
     val discardAllFailed: () -> Unit,
     val resetSentTotal: () -> Unit,
@@ -118,6 +119,7 @@ class ScreenState(
     val telegramChatId: Long?,
     val telegramChatTitle: String,
     val telegramSignature: String,
+    val openAiKeySet: Boolean,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -270,6 +272,50 @@ private fun IndexWebhookTab(state: ScreenState, actions: ScreenActions) {
     CopySettingsCard(state)
     if (!state.batteryExempt) BatteryCard(actions)
     ServerSettingsCard(state, failing, actions)
+    TranscriptionCard(state, actions)
+}
+
+/**
+ * The key for transcribing the watch's audio stream. The saved key is never
+ * shown again, only whether there is one: it is a secret the user can read
+ * from where they got it, and this screen has no reason to repeat it.
+ */
+@Composable
+private fun TranscriptionCard(state: ScreenState, actions: ScreenActions) {
+    SectionCard("Live transcription") {
+        Text(
+            "The watch's microphone stream is transcribed by OpenAI with " +
+                "your own API key. " +
+                if (state.openAiKeySet) "A key is saved." else "No key is saved.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        var keyText by remember(state.openAiKeySet) { mutableStateOf("") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = keyText,
+                onValueChange = { keyText = it },
+                label = { Text(if (state.openAiKeySet) "Replace the key" else "OpenAI API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    actions.saveOpenAiKey(keyText)
+                    keyText = ""
+                },
+                enabled = keyText.isNotBlank(),
+            ) { Text("Save") }
+        }
+        if (state.openAiKeySet) {
+            TextButton(onClick = { actions.saveOpenAiKey("") }) { Text("Remove the key") }
+        }
+    }
 }
 
 /**

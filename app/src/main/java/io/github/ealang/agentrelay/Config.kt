@@ -39,6 +39,15 @@ class Config(context: Context) {
 
     fun regenerateToken(): String = generateToken().also { token = it }
 
+    /**
+     * The user's own OpenAI API key, which pays for transcribing the watch's
+     * audio stream. Blank until they paste one; without it the stream is
+     * refused.
+     */
+    var openAiKey: String
+        get() = secrets.get(KEY_OPENAI).orEmpty()
+        set(value) = secrets.put(KEY_OPENAI, value.trim().ifEmpty { null })
+
     /** Whether the user wants the server up — also what the boot receiver checks. */
     var enabled: Boolean
         get() = prefs.getBoolean(KEY_ENABLED, false)
@@ -117,6 +126,7 @@ class Config(context: Context) {
     companion object {
         private const val KEY_PORT = "port"
         private const val KEY_TOKEN = "token"
+        private const val KEY_OPENAI = "openai_key"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_START_FAILURE = "last_start_failure"
         private const val KEY_REPORTED_EXIT = "last_reported_exit"

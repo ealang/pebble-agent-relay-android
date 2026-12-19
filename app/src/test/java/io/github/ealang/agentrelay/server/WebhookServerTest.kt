@@ -1,6 +1,7 @@
 package io.github.ealang.agentrelay.server
 
 import io.github.ealang.agentrelay.pipeline.Meta
+import io.github.ealang.agentrelay.transcribe.Transcriber
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -22,6 +23,24 @@ class WebhookServerTest {
     private var enqueueError: Exception? = null
     private val logged = mutableListOf<String>()
 
+    /** Stands in for the transcription service: reports what it was fed. */
+    private class FakeTranscriber(val listener: Transcriber.Listener) : Transcriber {
+        var bytes = 0
+        @Volatile var cancelled = false
+        override fun audio(pcm: ByteArray) {
+            bytes += pcm.size
+            if (bytes == 16000) listener.onText("heard $bytes bytes")
+        }
+        override fun finish() = listener.onDone("final $bytes bytes")
+        override fun cancel() {
+            cancelled = true
+        }
+    }
+
+    private val transcribers = java.util.concurrent.CopyOnWriteArrayList<FakeTranscriber>()
+    private var haveTranscriber = true
+    private val recordings = java.nio.file.Files.createTempDirectory("stream-audio").toFile()
+
     private var port = 0
     private lateinit var server: WebhookServer
 
@@ -37,6 +56,10 @@ class WebhookServerTest {
                 enqueueError?.let { throw it }
                 enqueued += meta
             },
+            transcribe = { listener ->
+                if (haveTranscriber) FakeTranscriber(listener).also { transcribers += it } else null
+            },
+            recordings = recordings,
         )
         server.start()
     }
@@ -44,6 +67,7 @@ class WebhookServerTest {
     @After
     fun stop() {
         server.stop()
+        recordings.deleteRecursively()
     }
 
     private fun request(
@@ -228,23 +252,69 @@ class WebhookServerTest {
     }
 
     @Test
-    fun `a stream reports the audio it received and ends with done`() {
+    fun `a stream relays the transcriber's text and ends with done`() {
         val client = StreamClient(port)
         client.send(JSONObject().put("type", "hello").put("token", token))
         assertEquals("ready", client.next().getString("type"))
 
         repeat(5) { client.send(audio(0.1)) }
+        client.send(JSONObject().put("type", "ping"))
         val text = client.next()
         assertEquals("text", text.getString("type"))
-        assertEquals("Phone heard 0.5 s in 5 chunks", text.getString("text"))
+        assertEquals("heard 16000 bytes", text.getString("text"))
 
-        client.send(JSONObject().put("type", "ping"))
-        client.send(audio(0.1))
         client.send(JSONObject().put("type", "end"))
         val done = client.next()
         assertEquals("done", done.getString("type"))
-        assertEquals("Phone heard 0.6 s in 6 chunks", done.getString("text"))
+        assertEquals("final 16000 bytes", done.getString("text"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(16000L, recordings.listFiles()!!.single().length())
+    }
+
+    @Test
+    fun `a transcriber error reaches the client and closes the stream`() {
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        assertEquals("ready", client.next().getString("type"))
+        transcribers.single().listener.onError("service is down")
+        val error = client.next()
+        assertEquals("error", error.getString("type"))
+        assertEquals("service is down", error.getString("message"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `cancel discards the recording`() {
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        assertEquals("ready", client.next().getString("type"))
+        client.send(JSONObject().put("type", "cancel"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(transcribers.single().cancelled)
+    }
+
+    @Test
+    fun `a stream is refused when no transcription is set up`() {
+        haveTranscriber = false
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        val error = client.next()
+        assertEquals("error", error.getString("type"))
+        assertEquals("No OpenAI key set in the app", error.getString("message"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `only the last few recordings are kept`() {
+        repeat(5) {
+            val client = StreamClient(port)
+            client.send(JSONObject().put("type", "hello").put("token", token))
+            assertEquals("ready", client.next().getString("type"))
+            client.send(JSONObject().put("type", "cancel"))
+            assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            Thread.sleep(5) // file names are millisecond timestamps
+        }
+        assertEquals(3, recordings.listFiles()!!.size)
     }
 
     @Test

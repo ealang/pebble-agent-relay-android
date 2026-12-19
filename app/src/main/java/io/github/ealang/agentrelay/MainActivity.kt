@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 bump()
             },
             saveSignature = ::saveSignature,
+            saveOpenAiKey = ::saveOpenAiKey,
             retryAllFailed = {
                 AgentService.retryAllFailed(this)
                 bumpSoon()
@@ -166,6 +167,8 @@ class MainActivity : ComponentActivity() {
             telegramChatId = config.telegramChatId,
             telegramChatTitle = config.telegramChatTitle,
             telegramSignature = config.telegramSignature,
+            // Same Keystore caution as the token above.
+            openAiKeySet = SecretStore.ready && config.openAiKey.isNotEmpty(),
         )
     }
 
@@ -266,6 +269,13 @@ class MainActivity : ComponentActivity() {
     private fun saveSignature(text: String) {
         Config(this).telegramSignature = text
         toast("Signature saved.")
+        bump()
+    }
+
+    /** Read per recording, so there is nothing to restart. */
+    private fun saveOpenAiKey(text: String) {
+        Config(this).openAiKey = text
+        toast(if (text.isBlank()) "OpenAI key removed." else "OpenAI key saved.")
         bump()
     }
 

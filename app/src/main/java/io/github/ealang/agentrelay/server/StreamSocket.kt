@@ -4,7 +4,10 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoWSD
 import fi.iki.elonen.NanoWSD.WebSocketFrame
 import fi.iki.elonen.NanoWSD.WebSocketFrame.CloseCode
+import io.github.ealang.agentrelay.transcribe.Transcriber
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.util.Base64
 import org.json.JSONObject
 
@@ -31,20 +34,29 @@ import org.json.JSONObject
  * recording (a notification takes the screen), so audio simply resumes on
  * the same connection.
  *
- * For now nothing is transcribed: the text sent back is a count of the audio
- * that arrived, which is enough to prove the path in both directions.
+ * The audio goes to a [Transcriber] as it arrives, and what the transcriber
+ * reports goes back to the client. After `end` the client keeps pinging
+ * until `done` comes, which is when the final transcript has arrived.
+ *
+ * The audio is also written to [recordings] as it arrives, so a recording
+ * whose transcription failed is not lost with the connection.
  */
 internal class StreamSocket(
     handshake: IHTTPSession,
     private val token: String,
     private val log: (String) -> Unit,
-) : NanoWSD.WebSocket(handshake) {
+    /** Starts a transcriber, or returns null when none is set up. */
+    private val transcribe: (Transcriber.Listener) -> Transcriber?,
+    private val recordings: File?,
+) : NanoWSD.WebSocket(handshake), Transcriber.Listener {
 
-    private var authenticated = false
-    private var chunks = 0
+    private var transcriber: Transcriber? = null
+    private var recording: OutputStream? = null
     private var bytes = 0L
-    private var lastReportBytes = 0L
-    private var finished = false
+
+    /** How the session ended, for the log; null while it is still going. */
+    @Volatile
+    private var outcome: String? = null
 
     override fun onOpen() {
         log("stream opened")
@@ -57,25 +69,22 @@ internal class StreamSocket(
             return fail("unreadable message")
         }
         val type = json.optString("type")
-        if (!authenticated) {
+        if (transcriber == null) {
             if (type != "hello" || !constantTimeEquals(json.optString("token"), token)) {
                 return fail(if (type == "hello") "wrong token" else "hello expected first")
             }
-            authenticated = true
+            transcriber = transcribe(this) ?: return fail("No OpenAI key set in the app")
+            recording = openRecording()
             reply(JSONObject().put("type", "ready"))
             return
         }
         when (type) {
             "audio" -> audio(json.optString("data"))
             "ping" -> Unit
-            "end" -> {
-                finished = true
-                reply(JSONObject().put("type", "done").put("text", summary()))
-                closeQuietly(CloseCode.NormalClosure, "done")
-            }
+            "end" -> transcriber?.finish()
             "cancel" -> {
-                finished = true
-                closeQuietly(CloseCode.NormalClosure, "cancelled")
+                transcriber?.cancel()
+                finish("cancelled", CloseCode.NormalClosure)
             }
             else -> fail("unknown message type")
         }
@@ -87,25 +96,47 @@ internal class StreamSocket(
         } catch (e: IllegalArgumentException) {
             return fail("audio is not base64")
         }
-        chunks++
         bytes += pcm.size
-        if (bytes - lastReportBytes >= REPORT_EVERY_BYTES) {
-            lastReportBytes = bytes
-            reply(JSONObject().put("type", "text").put("text", summary()))
+        try {
+            recording?.write(pcm)
+        } catch (e: IOException) {
+            recording = null
+        }
+        transcriber?.audio(pcm)
+    }
+
+    // --- From the transcriber, on its own threads --------------------------
+
+    override fun onText(text: String) {
+        if (outcome == null) reply(JSONObject().put("type", "text").put("text", text))
+    }
+
+    override fun onDone(text: String) {
+        reply(JSONObject().put("type", "done").put("text", text))
+        finish("done, ${text.length} characters", CloseCode.NormalClosure)
+    }
+
+    override fun onError(message: String) = fail(message)
+
+    // -----------------------------------------------------------------------
+
+    private fun fail(why: String) {
+        transcriber?.cancel()
+        reply(JSONObject().put("type", "error").put("message", why))
+        finish("failed — $why", CloseCode.PolicyViolation)
+    }
+
+    private fun finish(how: String, code: CloseCode) {
+        if (outcome == null) outcome = how
+        try {
+            close(code, how.take(MAX_CLOSE_REASON), false)
+        } catch (e: IOException) {
+            // Already closed.
         }
     }
 
-    private fun summary(): String {
-        val tenths = bytes / (BYTES_PER_SECOND / 10)
-        return "Phone heard ${tenths / 10}.${tenths % 10} s in $chunks chunks"
-    }
-
-    private fun fail(why: String) {
-        log("stream refused — $why")
-        reply(JSONObject().put("type", "error").put("message", why))
-        closeQuietly(CloseCode.PolicyViolation, why)
-    }
-
+    /** Synchronized: the transcriber replies from threads of its own. */
+    @Synchronized
     private fun reply(json: JSONObject) {
         try {
             send(json.toString())
@@ -114,16 +145,31 @@ internal class StreamSocket(
         }
     }
 
-    private fun closeQuietly(code: CloseCode, reason: String) {
-        try {
-            close(code, reason, false)
-        } catch (e: IOException) {
-            // Already closed.
+    /**
+     * A new file for this session's audio. Only the last few are kept: they
+     * are a safety net for a failed transcription, not an archive.
+     */
+    private fun openRecording(): OutputStream? = try {
+        recordings?.let { dir ->
+            dir.mkdirs()
+            dir.listFiles().orEmpty().sortedByDescending { it.name }
+                .drop(KEPT_RECORDINGS - 1).forEach { it.delete() }
+            File(dir, "${System.currentTimeMillis()}.pcm").outputStream().buffered()
         }
+    } catch (e: IOException) {
+        null
     }
 
     override fun onClose(code: CloseCode?, reason: String?, initiatedByRemote: Boolean) {
-        log("stream closed — ${summary()}" + if (finished) "" else ", not finished")
+        // Covers the client vanishing mid-recording; a no-op otherwise.
+        transcriber?.cancel()
+        try {
+            recording?.close()
+        } catch (e: IOException) {
+            // Nothing to do about a recording that would not flush.
+        }
+        val tenths = bytes / (BYTES_PER_SECOND / 10)
+        log("stream closed — ${outcome ?: "abandoned"}, ${tenths / 10}.${tenths % 10} s of audio")
     }
 
     override fun onPong(pong: WebSocketFrame) = Unit
@@ -137,7 +183,9 @@ internal class StreamSocket(
         /** 16 kHz, 16-bit, mono. */
         private const val BYTES_PER_SECOND = 32000
 
-        /** How much audio arrives between `text` messages. */
-        private const val REPORT_EVERY_BYTES = BYTES_PER_SECOND / 2
+        private const val KEPT_RECORDINGS = 3
+
+        /** A close frame's reason is capped at 123 bytes. */
+        private const val MAX_CLOSE_REASON = 60
     }
 }

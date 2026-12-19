@@ -142,6 +142,9 @@ dependencies {
     // The watchapp's audio stream is a WebSocket on the same listener.
     implementation("org.nanohttpd:nanohttpd-websocket:2.3.1")
 
+    // The WebSocket client for the transcription service.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     // PebbleKit Android 2: CoreApp binds to our exported listener service and
     // delivers watchapp messages over AIDL. "client" is the companion-app side.
     implementation("io.rebble.pebblekit2:client:1.3.2")
@@ -157,4 +160,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

@@ -4,7 +4,9 @@ import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
 import io.github.ealang.agentrelay.pipeline.Meta
+import io.github.ealang.agentrelay.transcribe.Transcriber
 import java.io.ByteArrayInputStream
+import java.io.File
 import org.json.JSONObject
 
 /**
@@ -33,6 +35,14 @@ class WebhookServer(
      * 500 so the sender retries.
      */
     private val enqueue: (Meta) -> Unit,
+    /**
+     * Starts transcribing one audio stream, or returns null when no
+     * transcription is set up. Asked per stream, so a key saved while the
+     * server is up applies to the next recording.
+     */
+    private val transcribe: (Transcriber.Listener) -> Transcriber? = { null },
+    /** Where stream audio is kept as it arrives; null keeps none. */
+    private val recordings: File? = null,
 ) : NanoWSD(BIND, port) {
 
     init {
@@ -40,7 +50,7 @@ class WebhookServer(
     }
 
     override fun openWebSocket(handshake: IHTTPSession): WebSocket =
-        StreamSocket(handshake, token, log)
+        StreamSocket(handshake, token, log, transcribe, recordings)
 
     final override fun serve(session: IHTTPSession): Response {
         // A browser-style client cannot put a header on a WebSocket, so the

@@ -27,6 +27,9 @@ import io.github.ealang.agentrelay.pipeline.RetryGate
 import io.github.ealang.agentrelay.server.WebhookServer
 import io.github.ealang.agentrelay.telegram.TelegramDelivery
 import io.github.ealang.agentrelay.telegram.TelegramEngine
+import io.github.ealang.agentrelay.transcribe.OpenAiTranscriber
+import java.io.File
+import okhttp3.OkHttpClient
 
 /**
  * The agent: the Telegram delivery pipeline plus the optional webhook
@@ -45,6 +48,9 @@ import io.github.ealang.agentrelay.telegram.TelegramEngine
 class AgentService : Service() {
 
     private var server: WebhookServer? = null
+
+    /** Shared by every transcription; it only opens connections when asked. */
+    private val openAi by lazy { OkHttpClient() }
     private var store: MessageStore? = null
     private var debugLog: DebugLog? = null
     private var worker: PipelineWorker? = null
@@ -329,6 +335,13 @@ class AgentService : Service() {
                 debugLog?.record("received", meta.client, item.name)
                 worker?.wake()
             },
+            // Runs on the stream's own thread, once per recording.
+            transcribe = { listener ->
+                Config(this).openAiKey.ifEmpty { null }?.let { key ->
+                    OpenAiTranscriber(openAi, key, listener)
+                }
+            },
+            recordings = File(filesDir, "stream-audio"),
         )
         try {
             // daemon=false: the socket should outlive the thread that made it.
