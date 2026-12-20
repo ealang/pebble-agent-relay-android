@@ -1,5 +1,7 @@
 package io.github.ealang.agentrelay.pipeline
 
+import io.github.ealang.agentrelay.transcribe.FileTranscription
+import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -53,9 +55,9 @@ class PipelineWorkerTest {
 
     private fun worker(
         store: MessageStore,
-        sender: FakeSender,
-        onReport: (DrainReport) -> Unit = {},
-    ) = PipelineWorker(store, silentLog, sender, onReport)
+        sender: PipelineWorker.TelegramSender,
+        transcribe: (File) -> FileTranscription = { error("unexpected transcription") },
+    ) = PipelineWorker(store, silentLog, sender, transcribe) {}
 
     @Test
     fun `sends, reconciles delivered, deletes`() {
@@ -168,9 +170,122 @@ class PipelineWorkerTest {
         store.enqueue(meta(1_700_000_000_000L))
         store.enqueue(meta(1_700_000_001_000L))
 
-        val report = PipelineWorker(store, silentLog, sender) {}.drain()
+        val report = worker(store, sender).drain()
 
         assertEquals(2, report.newlyFailed)
         assertEquals(2, store.failed().size)
+    }
+
+    @Test
+    fun `Telegram retries after restart reuse the saved transcript without audio`() {
+        val store = MessageStore(temp.root)
+        val file = temp.newFile().apply { writeText("sample") }
+        store.enqueue(meta(text = ""), file)
+        file.delete()
+        val sender = FakeSender().apply { sendResult = StepResult.Transient("offline") }
+        val restarted = MessageStore(temp.root)
+        val report = worker(restarted, sender) {
+            assertEquals("sample", it.readText())
+            FileTranscription.Text("dictation")
+        }.drain()
+        assertNotNull(report.blockedOn)
+        val next = MessageStore(temp.root)
+        val item = next.pending().single()
+        assertEquals(false, item.recording.exists())
+        assertTrue(item.meta.recordingOnly)
+        assertEquals("dictation", item.processorState(PipelineWorker.PROCESSOR_TRANSCRIPTION)?.getString("text"))
+        sender.sendResult = StepResult.Success
+        assertEquals(1, worker(next, sender).drain().completed)
+        assertEquals(listOf("dictation", "dictation"), sender.sent)
+    }
+
+    @Test
+    fun `temporary transcription failure blocks later text until retry`() {
+        val store = MessageStore(temp.root)
+        store.enqueue(meta(text = ""), temp.newFile().apply { writeText("audio") })
+        store.enqueue(meta(text = "second"))
+        val sender = FakeSender()
+        assertNotNull(worker(store, sender) { FileTranscription.Retry("network") }.drain().blockedOn)
+        assertTrue(sender.sent.isEmpty())
+        assertEquals("audio", store.pending().first().recording.readText())
+        val report = worker(store, sender) { FileTranscription.Text("first") }.drain()
+        assertEquals(2, report.completed)
+        assertEquals(listOf("first", "second"), sender.sent)
+    }
+
+    @Test
+    fun `setup failure parks only the recording and manual retry can recover it`() {
+        val store = MessageStore(temp.root)
+        store.enqueue(meta(text = ""), temp.newFile().apply { writeText("audio") })
+        store.enqueue(meta(text = "text"))
+        val sender = FakeSender()
+        val report = worker(store, sender) { FileTranscription.Failed("missing key") }.drain()
+        assertEquals(1, report.newlyFailed)
+        assertEquals(listOf("text"), sender.sent)
+        val next = MessageStore(temp.root)
+        next.retry(next.failed().single())
+        worker(next, sender) {
+            assertEquals("audio", it.readText())
+            FileTranscription.Text("recovered")
+        }.drain()
+        assertEquals(listOf("text", "recovered"), sender.sent)
+        assertTrue(next.pending().isEmpty())
+    }
+
+    @Test
+    fun `restart after checkpoint but before audio cleanup uses text then waits for Telegram`() {
+        val store = MessageStore(temp.root)
+        val item = store.enqueue(meta(text = ""), temp.newFile().apply { writeText("audio") })
+        store.writeProcessorState(item, PipelineWorker.PROCESSOR_TRANSCRIPTION, JSONObject().put("text", "saved"))
+        val sender = FakeSender().apply {
+            markStoreOnSend = store
+            reconcileResult = ReconcileResult.Pending
+        }
+        worker(MessageStore(temp.root), sender).drain()
+        assertEquals(false, item.recording.exists())
+        assertTrue(item.hasProcessorState(PipelineWorker.PROCESSOR_TRANSCRIPTION))
+        assertTrue(item.hasProcessorState(PipelineWorker.PROCESSOR_TELEGRAM))
+        sender.reconcileResult = ReconcileResult.Delivered
+        assertEquals(1, worker(MessageStore(temp.root), sender).drain().completed)
+        assertEquals(listOf("saved"), sender.sent)
+        assertTrue(store.pending().isEmpty())
+    }
+
+    @Test
+    fun `unreadable stage result does not repeat a paid request or send`() {
+        val store = MessageStore(temp.root)
+        val item = store.enqueue(meta(text = ""), temp.newFile().apply { writeText("audio") })
+        File(item.dir, "transcription.json").writeText("{")
+        val sender = FakeSender()
+        assertEquals(1, worker(store, sender).drain().newlyFailed)
+        assertTrue(sender.sent.isEmpty())
+        assertTrue(store.failed().single().recording.exists())
+    }
+
+    @Test
+    fun `Telegram failure and manual retry reuse the transcription stage`() {
+        val store = MessageStore(temp.root)
+        store.enqueue(meta(text = ""), temp.newFile().apply { writeText("sample") })
+        val sender = FakeSender().apply { sendResult = StepResult.Permanent("failed") }
+        worker(store, sender) { FileTranscription.Text("saved") }.drain()
+        store.retry(store.failed().single())
+        sender.sendResult = StepResult.Success
+        assertEquals(1, worker(store, sender).drain().completed)
+        assertEquals(listOf("saved", "saved"), sender.sent)
+    }
+
+    @Test
+    fun `failure to commit transcript retains audio and never sends uncheckpointed text`() {
+        val store = MessageStore(temp.root)
+        val item = store.enqueue(meta(text = ""), temp.newFile().apply { writeText("audio") })
+        // A directory in place of the temporary file forces a real disk write failure.
+        assertTrue(File(item.dir, "transcription.json.part").mkdir())
+        val sender = FakeSender()
+        val report = worker(store, sender) { FileTranscription.Text("unsaved") }.drain()
+        assertEquals(1, report.newlyFailed)
+        assertTrue(sender.sent.isEmpty())
+        val failed = store.failed().single()
+        assertEquals("audio", failed.recording.readText())
+        assertEquals(false, failed.hasProcessorState(PipelineWorker.PROCESSOR_TRANSCRIPTION))
     }
 }

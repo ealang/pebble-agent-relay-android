@@ -1,6 +1,14 @@
 package io.github.ealang.agentrelay.server
 
+import io.github.ealang.agentrelay.pipeline.MessageStore
 import io.github.ealang.agentrelay.pipeline.Meta
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import io.github.ealang.agentrelay.transcribe.Transcriber
 import org.json.JSONObject
 import org.junit.After
@@ -18,6 +26,8 @@ import java.net.URL
  */
 class WebhookServerTest {
 
+    @get:Rule val temp = TemporaryFolder()
+    private val store by lazy { MessageStore(temp.root) }
     private val token = "test-token"
     private val enqueued = mutableListOf<Meta>()
     private var enqueueError: Exception? = null
@@ -53,8 +63,9 @@ class WebhookServerTest {
             token = token,
             onDied = {},
             log = { logged += it },
-            enqueue = { meta ->
+            enqueue = { meta, recording ->
                 enqueueError?.let { throw it }
+                store.enqueueOnce(meta, recording)
                 enqueued += meta
             },
             transcribe = { listener ->
@@ -195,6 +206,59 @@ class WebhookServerTest {
         assertEquals(2, logged.size)
         assertTrue(logged[0].startsWith("GET /nope"))
         assertTrue(logged[1].startsWith("POST /index"))
+    }
+
+
+    private fun postIndex(audio: ByteArray? = null, text: String? = null, size: Int? = audio?.size): Int {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+            if (audio != null) addFormDataPart("audio", "input.m4a", audio.toRequestBody("audio/mp4".toMediaType()))
+            if (text != null) addFormDataPart("transcription", text)
+            if (audio == null) addFormDataPart("test", "true")
+            addFormDataPart("recordedAt", "1700000000000")
+            addFormDataPart("client", "ring")
+        }.build()
+        val req = Request.Builder().url("http://127.0.0.1:$port/index")
+            .header("Authorization", "Bearer $token")
+            .header("X-Index-Delivery", "delivery-test")
+            .apply { if (size != null) header("X-Audio-Size", size.toString()) }
+            .post(body).build()
+        return OkHttpClient().newCall(req).execute().use { it.code }
+    }
+
+    @Test
+    fun `Index multipart recording survives the request and a restart`() {
+        val bytes = ByteArray(100_000) { it.toByte() }
+        assertEquals(200, postIndex(bytes))
+        assertEquals(200, postIndex(bytes))
+        val item = MessageStore(temp.root).pending().single()
+        assertTrue(item.meta.recordingOnly)
+        assertEquals("delivery-test", item.meta.deliveryId)
+        assertEquals(1700000000000L, item.meta.recordedAtMs)
+        assertTrue(item.recording.readBytes().contentEquals(bytes))
+    }
+
+    @Test
+    fun `Both uses the supplied text and keeps no audio`() {
+        assertEquals(200, postIndex(byteArrayOf(1, 2), "Pebble text"))
+        val item = store.pending().single()
+        assertEquals("Pebble text", item.meta.text)
+        assertEquals(false, item.meta.recordingOnly)
+        assertEquals(false, item.recording.exists())
+    }
+
+    @Test
+    fun `test event still queues a normal text message`() {
+        assertEquals(200, postIndex(text = "Index webhook test event"))
+        assertEquals("Index webhook test event", store.pending().single().meta.text)
+    }
+
+    @Test
+    fun `empty and truncated recordings or an audio field with only a path are rejected`() {
+        assertEquals(400, postIndex(byteArrayOf()))
+        assertEquals(400, postIndex(byteArrayOf(1), size = 2))
+        val path = temp.newFile().apply { writeText("not a recording") }.path
+        assertEquals(400, request("/index", form = mapOf("audio" to path)).first)
+        assertTrue(store.pending().isEmpty())
     }
 
     // --- The audio stream ---------------------------------------------------

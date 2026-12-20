@@ -55,10 +55,11 @@ class OpenAiTranscriberTest {
         }))
     }
 
-    private fun start(finishTimeoutMs: Long = 5_000) = OpenAiTranscriber(
+    private fun start(finishTimeoutMs: Long = 5_000, model: String = OpenAiTranscriber.DEFAULT_MODEL) = OpenAiTranscriber(
         client, "test-key", listener,
         url = server.url("/v1/realtime?intent=transcription").toString(),
         finishTimeoutMs = finishTimeoutMs,
+        model = model,
     ).also { started += it }
 
     private fun <T> LinkedBlockingQueue<T>.next(): T =
@@ -86,6 +87,7 @@ class OpenAiTranscriberTest {
         assertEquals("session.update", session.getString("type"))
         val input = session.getJSONObject("session").getJSONObject("audio").getJSONObject("input")
         assertEquals("transcription", session.getJSONObject("session").getString("type"))
+        assertEquals("gpt-live-transcribe", input.getJSONObject("transcription").getString("model"))
         assertEquals(24000, input.getJSONObject("format").getInt("rate"))
         assertEquals("audio/pcm", input.getJSONObject("format").getString("type"))
         assertEquals(true, input.isNull("turn_detection") && input.has("turn_detection"))
@@ -160,5 +162,13 @@ class OpenAiTranscriberTest {
         transcriber.cancel()
         socket.send(delta("a", "Hello"))
         assertNull(reports.poll(300, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun `selected live model goes in the session update`() {
+        serveWebSocket()
+        start(model = "custom-live")
+        val input = received.next().getJSONObject("session").getJSONObject("audio").getJSONObject("input")
+        assertEquals("custom-live", input.getJSONObject("transcription").getString("model"))
     }
 }

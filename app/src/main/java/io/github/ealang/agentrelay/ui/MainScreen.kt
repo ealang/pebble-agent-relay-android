@@ -36,9 +36,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +55,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
@@ -90,6 +91,7 @@ class ScreenActions(
     val pickChat: (TelegramEngine.ChatHit) -> Unit,
     val saveSignature: (String) -> Unit,
     val saveOpenAiKey: (String) -> Unit,
+    val saveModels: (live: String, file: String) -> Unit,
     val retryAllFailed: () -> Unit,
     val discardAllFailed: () -> Unit,
     val resetSentTotal: () -> Unit,
@@ -120,6 +122,8 @@ class ScreenState(
     val telegramChatTitle: String,
     val telegramSignature: String,
     val openAiKeySet: Boolean,
+    val liveModel: String,
+    val fileModel: String,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,14 +138,8 @@ fun MainScreen(state: ScreenState, actions: ScreenActions, onPoll: () -> Unit) {
         }
     }
 
-    // Tab layout: one concern per tab — Telegram (account + destination),
-    // Index webhook (the server the Pebble index talks to). Telegram first
-    // because it is the one everybody sets up; the Status tab that used to
-    // open the app is gone: counters and the log are
-    // debugging aids, and greeting a fresh install with them, plus setup
-    // "issues" in red, was clutter before anything had gone wrong. They
-    // live behind the overflow menu as the debug log now. Survives
-    // rotation via rememberSaveable, same shell pattern throughout.
+    // Keep each page at its own scroll position when switching tabs.
+    val scroll = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState())
     var tab by rememberSaveable { mutableIntStateOf(TAB_TELEGRAM) }
     var showDebugLog by rememberSaveable { mutableStateOf(false) }
 
@@ -183,10 +181,16 @@ fun MainScreen(state: ScreenState, actions: ScreenActions, onPoll: () -> Unit) {
                 // The only tab dot left: the server failing to start is the
                 // one state that is broken rather than merely not set up yet.
                 NavigationBarItem(
-                    selected = tab == TAB_INDEX,
-                    onClick = { tab = TAB_INDEX },
-                    icon = { TabIcon(IndexIcon, serverFailing(state)) },
-                    label = { Text("Index Webhook") },
+                    selected = tab == TAB_WEBHOOK,
+                    onClick = { tab = TAB_WEBHOOK },
+                    icon = { TabIcon(WebhookIcon, serverFailing(state)) },
+                    label = { Text("Webhook") },
+                )
+                NavigationBarItem(
+                    selected = tab == TAB_TRANSCRIPTION,
+                    onClick = { tab = TAB_TRANSCRIPTION },
+                    icon = { TabIcon(MicrophoneIcon, flagged = false) },
+                    label = { Text("Transcription") },
                 )
             }
         },
@@ -199,7 +203,7 @@ fun MainScreen(state: ScreenState, actions: ScreenActions, onPoll: () -> Unit) {
                 // first card under the clock and the last under the gesture
                 // bar.
                 .padding(insets)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll[tab])
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -208,7 +212,8 @@ fun MainScreen(state: ScreenState, actions: ScreenActions, onPoll: () -> Unit) {
                     TelegramAuthCard(state, actions)
                     DestinationChatCard(state, actions)
                 }
-                TAB_INDEX -> IndexWebhookTab(state, actions)
+                TAB_WEBHOOK -> WebhookTab(state, actions)
+                TAB_TRANSCRIPTION -> TranscriptionTab(state, actions)
             }
         }
     }
@@ -219,7 +224,8 @@ fun MainScreen(state: ScreenState, actions: ScreenActions, onPoll: () -> Unit) {
 }
 
 private const val TAB_TELEGRAM = 0
-private const val TAB_INDEX = 1
+private const val TAB_WEBHOOK = 1
+private const val TAB_TRANSCRIPTION = 2
 
 /**
  * A tab icon that gains a red dot to its left when the tab has a setup
@@ -265,28 +271,23 @@ private fun serverFailing(state: ScreenState): Boolean =
  * there. Turning it on reveals the rest.
  */
 @Composable
-private fun IndexWebhookTab(state: ScreenState, actions: ScreenActions) {
+private fun WebhookTab(state: ScreenState, actions: ScreenActions) {
     val failing = serverFailing(state)
     ServerHeader(state, failing, actions)
     if (!state.serverWanted) return
     CopySettingsCard(state)
     if (!state.batteryExempt) BatteryCard(actions)
     ServerSettingsCard(state, failing, actions)
-    TranscriptionCard(state, actions)
 }
 
-/**
- * The key for transcribing the watch's audio stream. The saved key is never
- * shown again, only whether there is one: it is a secret the user can read
- * from where they got it, and this screen has no reason to repeat it.
- */
+// ---------------------------- transcription ----------------------------
+
 @Composable
-private fun TranscriptionCard(state: ScreenState, actions: ScreenActions) {
-    SectionCard("Live transcription") {
+private fun TranscriptionTab(state: ScreenState, actions: ScreenActions) {
+    SectionCard("OpenAI") {
+        StatusLine(if (state.openAiKeySet) "API key saved" else "Not set up")
         Text(
-            "The watch's microphone stream is transcribed by OpenAI with " +
-                "your own API key. " +
-                if (state.openAiKeySet) "A key is saved." else "No key is saved.",
+            "Used for live dictation and Index recordings. Pebble transcripts don't need a key.",
             style = MaterialTheme.typography.bodySmall,
         )
         var keyText by remember(state.openAiKeySet) { mutableStateOf("") }
@@ -314,6 +315,36 @@ private fun TranscriptionCard(state: ScreenState, actions: ScreenActions) {
         }
         if (state.openAiKeySet) {
             TextButton(onClick = { actions.saveOpenAiKey("") }) { Text("Remove the key") }
+        }
+    }
+    SectionCard("Transcription models") {
+        var live by rememberSaveable(state.liveModel) { mutableStateOf(state.liveModel) }
+        var file by rememberSaveable(state.fileModel) { mutableStateOf(state.fileModel) }
+        OutlinedTextField(
+            value = live,
+            onValueChange = { live = it },
+            label = { Text("Live transcription model") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = file,
+            onValueChange = { file = it },
+            label = { Text("File transcription model") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = {
+                actions.saveModels("", "")
+                live = state.liveModel
+                file = state.fileModel
+            }) { Text("Restore defaults") }
+            TextButton(
+                enabled = live.isNotBlank() && file.isNotBlank() &&
+                    (live.trim() != state.liveModel || file.trim() != state.fileModel),
+                onClick = { actions.saveModels(live, file) },
+            ) { Text("Save") }
         }
     }
 }
@@ -350,7 +381,7 @@ private fun ServerHeader(state: ScreenState, failing: Boolean, actions: ScreenAc
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            IndexIcon,
+            WebhookIcon,
             contentDescription = null,
             modifier = Modifier.size(40.dp),
             tint = when {
@@ -435,52 +466,22 @@ private fun ServerSettingsCard(state: ScreenState, failing: Boolean, actions: Sc
     }
 }
 
-/**
- * The values the Pebble app's webhook page asks for, laid out to mirror
- * that page field for field (see its "Webhook URL" and "Headers" sections)
- * so filling it in is pure transcription: tap a box here, paste into the
- * matching box there. Its "What to send" choice sits where that page puts
- * it, greyed out: nothing to copy, just the setting to pick there.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Shared by the watchapp and Index. Only Index chooses the payload. */
 @Composable
 private fun CopySettingsCard(state: ScreenState) {
     SectionCard("Copy webhook settings") {
         Text(
-            "Mirrors the Pebble app's webhook page. Tap a value to copy it, " +
-                "then paste it into the matching field there.",
+            "Tap a value to copy it.",
             style = MaterialTheme.typography.bodySmall,
         )
 
         FieldLabel("Webhook URL")
         CopyBox("http://127.0.0.1:${state.port}/index", "webhook URL")
 
-        // The Pebble app's segmented row, same labels and order. It defaults
-        // to Recording, which the server rejects; Transcription is the one
-        // to pick. Material's disabled look throughout, so the whole row
-        // reads as a picture of the setting rather than a control: text at
-        // 38%, outline at 12%, and the selected segment on the standard
-        // disabled-container grey instead of the live tint. Material3 1.3.0
-        // only fades the selected segment on its own (the unselected ones
-        // keep full-strength text and border, fixed upstream later), so
-        // the same two opacities are spelled out for those here.
-        FieldLabel("What to send")
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            val modes = listOf("Recording", "Transcription", "Both")
-            val scheme = MaterialTheme.colorScheme
-            modes.forEachIndexed { index, mode ->
-                SegmentedButton(
-                    selected = mode == "Transcription",
-                    onClick = {},
-                    enabled = false,
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
-                    colors = SegmentedButtonDefaults.colors(
-                        disabledActiveContainerColor = scheme.onSurface.copy(alpha = 0.12f),
-                        disabledInactiveContentColor = scheme.onSurface.copy(alpha = 0.38f),
-                        disabledInactiveBorderColor = scheme.outline.copy(alpha = 0.12f),
-                    ),
-                ) { Text(mode) }
-            }
+        FieldLabel("What to send (Index Webhook only)")
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            PayloadHint("transcription", "Pebble")
+            PayloadHint("recording", "OpenAI")
         }
 
         FieldLabel("Headers")
@@ -491,6 +492,21 @@ private fun CopySettingsCard(state: ScreenState) {
             CopyBox("Authorization", "header name", Modifier.weight(1f))
             CopyBox("Bearer ${state.token}", "header value", Modifier.weight(1f))
         }
+    }
+}
+
+@Composable
+private fun PayloadHint(mode: String, provider: String) {
+    Row {
+        Text("•  ", style = MaterialTheme.typography.bodySmall)
+        Text(
+            buildAnnotatedString {
+                append("Set to ")
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(mode) }
+                append(" to use $provider transcription")
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

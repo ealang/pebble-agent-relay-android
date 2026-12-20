@@ -29,6 +29,7 @@ class OpenAiTranscriber(
     private val listener: Transcriber.Listener,
     url: String = URL,
     private val finishTimeoutMs: Long = FINISH_TIMEOUT_MS,
+    private val model: String = DEFAULT_MODEL,
 ) : Transcriber {
 
     private val lock = Any()
@@ -60,7 +61,7 @@ class OpenAiTranscriber(
                                 "input",
                                 JSONObject()
                                     .put("format", JSONObject().put("type", "audio/pcm").put("rate", RATE))
-                                    .put("transcription", JSONObject().put("model", MODEL))
+                                    .put("transcription", JSONObject().put("model", model))
                                     .put("turn_detection", JSONObject.NULL),
                             ),
                         ),
@@ -177,7 +178,7 @@ class OpenAiTranscriber(
 
     companion object {
         const val URL = "wss://api.openai.com/v1/realtime?intent=transcription"
-        private const val MODEL = "gpt-live-transcribe"
+        const val DEFAULT_MODEL = "gpt-live-transcribe"
 
         /** The one input rate the service documents for PCM. */
         private const val RATE = 24000

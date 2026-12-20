@@ -85,6 +85,11 @@ class MainActivity : ComponentActivity() {
             },
             saveSignature = ::saveSignature,
             saveOpenAiKey = ::saveOpenAiKey,
+            saveModels = { live, file ->
+                Config(this).saveModels(live, file)
+                toast("Transcription models saved.")
+                bump()
+            },
             retryAllFailed = {
                 AgentService.retryAllFailed(this)
                 bumpSoon()
@@ -168,6 +173,8 @@ class MainActivity : ComponentActivity() {
             telegramChatTitle = config.telegramChatTitle,
             telegramSignature = config.telegramSignature,
             // Same Keystore caution as the token above.
+            liveModel = config.liveModel,
+            fileModel = config.fileModel,
             openAiKeySet = SecretStore.ready && config.openAiKey.isNotEmpty(),
         )
     }

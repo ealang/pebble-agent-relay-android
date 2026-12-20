@@ -52,11 +52,11 @@ class MessageStore(root: File) {
             Meta.fromJson(JSONObject(File(dir, META).readText()))
         }
 
-        /**
-         * The named processor's own state file, opaque to everyone else —
-         * `telegram.json` today. Present means the item was handed off and
-         * no longer blocks the queue; it waits only for confirmation.
-         */
+        internal val recording: File get() = File(dir, RECORDING)
+
+        /** Checkpoints are independent: transcription output and Telegram handoff. */
+        fun hasProcessorState(processor: String): Boolean = File(dir, "$processor.json").exists()
+
         fun processorState(processor: String): JSONObject? =
             File(dir, "$processor.json").takeIf { it.exists() }
                 ?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
@@ -64,50 +64,70 @@ class MessageStore(root: File) {
 
     // ------------------------------ enqueue ------------------------------
 
+    fun enqueue(meta: Meta, recording: File? = null): Item = admit(meta, recording, null)
+
     /**
-     * Durably admit one message. The item's directory is created in place;
-     * it does not exist to readers until `meta.json` appears, and the meta
-     * is written to a side file and renamed in, so it appears whole or not
-     * at all. Only after this returns may the webhook answer 200.
+     * Serialize admission through publication: a concurrent resend must not get
+     * a successful ack if the first request is still copying (and might fail).
+     * An old empty receipt is committed. New receipts name the item: if its
+     * admission file still exists, the process died before publishing it.
      */
-    @Throws(IOException::class)
-    fun enqueue(meta: Meta): Item {
-        val home = File(queueDir, newName(meta.receivedAtMs))
-        if (!home.mkdirs()) throw IOException("could not create $home")
-        writeSynced(File(home, META), meta.toJson().toString(2).toByteArray())
-        return Item(home)
+    @Synchronized
+    fun enqueueOnce(meta: Meta, recording: File? = null): Item? {
+        val marker = File(seenDir, receiptName(meta, recording))
+        if (marker.exists()) {
+            val name = marker.readText()
+            if (name.isEmpty() || !File(File(queueDir, name), ADMISSION).exists()) return null
+        }
+        return admit(meta, recording, marker)
     }
 
-    // ----------------------------- receipts -----------------------------
-
-    /**
-     * Admit a message once. The watch resends when an Ack is lost, with the
-     * same [Meta.recordedAtMs]; by then the original may already be
-     * delivered and gone from the queue, so the memory of it has to live
-     * somewhere else: a marker file in `seen/`, named for the sender, the
-     * timestamp and a hash of the text (same stamp with different text is a
-     * different message). Creating the marker is the atomic claim — no lock,
-     * no read-modify-write, and thread-safe like [enqueue]. Returns null for
-     * a repeat. Markers older than [RETENTION_MS] go in [sweep].
-     */
-    @Throws(IOException::class)
-    fun enqueueOnce(meta: Meta): Item? {
-        val marker = File(seenDir, receiptName(meta))
-        if (!marker.createNewFile()) return null
-        return try {
-            enqueue(meta)
+    /** Sync the private copy and receipt before making meta visible to the worker. */
+    private fun admit(meta: Meta, recording: File?, marker: File?): Item {
+        val home = File(queueDir, newName(meta.receivedAtMs))
+        if (!home.mkdirs()) throw IOException("could not create queue item")
+        val item = Item(home)
+        try {
+            if (recording != null) {
+                FileOutputStream(item.recording).use { out ->
+                    val size = recording.inputStream().use { it.copyTo(out) }
+                    if (size == 0L || size != recording.length()) throw IOException("incomplete recording")
+                    out.fd.sync()
+                }
+            }
+            val admission = File(home, ADMISSION)
+            val queued = meta.copy(recordingOnly = recording != null)
+            writeSynced(admission, queued.toJson().toString().toByteArray())
+            if (marker != null) writeSynced(marker, home.name.toByteArray())
+            if (!admission.renameTo(File(home, META))) throw IOException("could not publish queue item")
+            return item
         } catch (e: IOException) {
-            marker.delete() // not admitted, so a resend must get through
+            marker?.delete()
+            home.deleteRecursively()
             throw e
         }
     }
 
-    private fun receiptName(meta: Meta): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(meta.text.toByteArray())
-            .take(8)
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        return "${meta.client ?: "unknown"}-${meta.recordedAtMs}-$digest"
+    private fun receiptName(meta: Meta, recording: File?): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+        val caller = (meta.client ?: "unknown").replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+        val prefix = when {
+            meta.deliveryId != null -> {
+                // A retry can re-encode the same audio to different M4A bytes.
+                hash.update(meta.deliveryId.toByteArray())
+                "delivery"
+            }
+            recording != null -> {
+                recording.forEachBlock { bytes, count -> hash.update(bytes, 0, count) }
+                "audio-$caller-" + meta.recordedAtMs
+            }
+            else -> {
+                hash.update(meta.text.toByteArray())
+                "$caller-" + meta.recordedAtMs
+            }
+        }
+        val digest = hash.digest().take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return "$prefix-$digest"
     }
 
     // ------------------------------ reads ------------------------------
@@ -138,6 +158,13 @@ class MessageStore(root: File) {
     @Throws(IOException::class)
     fun writeProcessorState(item: Item, processor: String, state: JSONObject) =
         writeSynced(File(item.dir, "$processor.json"), state.toString(2).toByteArray())
+
+    /** Called only after transcription.json is durable, including on recovery. */
+    fun releaseRecording(item: Item) {
+        if (item.recording.exists() && !item.recording.delete()) {
+            Log.w(TAG, "Could not remove transcribed recording")
+        }
+    }
 
     /** The item is delivered; forget it. */
     fun complete(item: Item) {
@@ -213,6 +240,8 @@ class MessageStore(root: File) {
          * enqueue takes milliseconds; a day is generous for both.
          */
         private const val RETENTION_MS = 24L * 60 * 60 * 1000
+        private const val RECORDING = "recording.m4a"
+        private const val ADMISSION = "admission"
         private const val META = "meta.json"
     }
 }

@@ -21,12 +21,12 @@ import java.util.Locale
 import io.github.ealang.agentrelay.log.DebugLog
 import io.github.ealang.agentrelay.pipeline.DrainReport
 import io.github.ealang.agentrelay.pipeline.MessageStore
-import io.github.ealang.agentrelay.pipeline.Meta
 import io.github.ealang.agentrelay.pipeline.PipelineWorker
 import io.github.ealang.agentrelay.pipeline.RetryGate
 import io.github.ealang.agentrelay.server.WebhookServer
 import io.github.ealang.agentrelay.telegram.TelegramDelivery
 import io.github.ealang.agentrelay.telegram.TelegramEngine
+import io.github.ealang.agentrelay.transcribe.OpenAiFileTranscriber
 import io.github.ealang.agentrelay.transcribe.OpenAiTranscriber
 import okhttp3.OkHttpClient
 
@@ -182,11 +182,14 @@ class AgentService : Service() {
             }
         }
         val delivery = TelegramDelivery(this, store)
+        val fileTranscriber by lazy { OpenAiFileTranscriber(openAi) }
+        val config = Config(this)
 
         worker = PipelineWorker(
             store = store,
             log = workerLog,
             telegramSender = delivery,
+            transcribe = { fileTranscriber.transcribe(it, config.openAiKey, config.fileModel) },
             onDrainFinished = { report -> main.post { onDrainFinished(report) } },
         ).also {
             it.start()
@@ -329,13 +332,15 @@ class AgentService : Service() {
             // Runs on NanoHTTPD's request thread. enqueue is thread-safe (it
             // only ever creates), wake is thread-safe by design; a throw here
             // becomes the 500 that makes the sender retry.
-            enqueue = { meta ->
+            enqueue = { meta, recording ->
                 val queue = store ?: throw IllegalStateException("pipeline not started")
-                // A stamped message is admitted once: a sender that missed
-                // our answer sends the same stamp again, and the first copy
+                // A retry carries the same delivery ID or recording timestamp.
+                // A sender can miss our answer even though the first copy
                 // may already be delivered. The repeat is answered like the
                 // original, since it *was* accepted.
-                val item = if (meta.recordedAtMs != 0L) queue.enqueueOnce(meta) else queue.enqueue(meta)
+                val item = if (meta.recordedAtMs != 0L || meta.deliveryId != null) {
+                    queue.enqueueOnce(meta, recording)
+                } else queue.enqueue(meta, recording)
                 if (item == null) {
                     debugLog?.record("duplicate", "${meta.client}, recorded at ${meta.recordedAtMs / 1000}")
                 } else {
@@ -345,8 +350,8 @@ class AgentService : Service() {
             },
             // Runs on the stream's own thread, once per recording.
             transcribe = { listener ->
-                Config(this).openAiKey.ifEmpty { null }?.let { key ->
-                    OpenAiTranscriber(openAi, key, listener)
+                config.openAiKey.ifEmpty { null }?.let { key ->
+                    OpenAiTranscriber(openAi, key, listener, model = config.liveModel)
                 }
             },
         )

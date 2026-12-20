@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 /**
  * Tab icons the bundled material-icons-core set does not carry, inlined as
  * path data rather than pulled in via material-icons-extended — the
- * extended artifact is thousands of icons for the sake of two.
+ * extended artifact is thousands of icons for the sake of three.
  */
 private fun icon(name: String, pathData: String) = ImageVector.Builder(
     name = name,
@@ -34,12 +34,14 @@ val TelegramIcon = icon(
         "9.78,18.65 Z",
 )
 
-/**
- * Material's Notes glyph — the same icon CoreApp uses for its own Index
- * tab (Icons.AutoMirrored.Outlined.Notes), so the two apps' Index tabs
- * match.
- */
-val IndexIcon = icon(
-    "Index",
-    "M3,18 h12 v-2 H3 v2 Z M3,6 v2 h18 V6 H3 Z M3,13 h18 v-2 H3 v2 Z",
+val WebhookIcon = icon(
+    "Webhook",
+    "M10,7 H7 a5,5 0,0 0,0,10 H10 v-2 H7 a3,3 0,0 1,0,-6 H10 Z " +
+        "M14,7 H17 a5,5 0,0 1,0,10 H14 v-2 H17 a3,3 0,0 0,0,-6 H14 Z M8,11 h8 v2 H8 Z",
+)
+
+val MicrophoneIcon = icon(
+    "Microphone",
+    "M9,5 a3,3 0,0 1,6,0 v6 a3,3 0,0 1,-6,0 Z " +
+        "M5,11 h2 a5,5 0,0 0,10,0 h2 a7,7 0,0 1,-6,6.93 V22 h-2 v-4.07 A7,7 0,0 1,5,11 Z",
 )

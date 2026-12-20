@@ -3,11 +3,13 @@ package io.github.ealang.agentrelay
 import android.content.Context
 import android.util.Base64
 import androidx.core.content.edit
+import io.github.ealang.agentrelay.transcribe.OpenAiFileTranscriber
+import io.github.ealang.agentrelay.transcribe.OpenAiTranscriber
 import java.security.SecureRandom
 
 /**
- * Settings. Plain facts live in plain SharedPreferences; the two real
- * secrets — the bearer token and TDLib's database key — live in
+ * Settings. Plain facts live in plain SharedPreferences; the
+ * secrets — bearer token, OpenAI key and TDLib's database key — live in
  * [SecretStore], encrypted under a Keystore key.
  *
  * The split is deliberate: backups are disabled app-wide and prefs are
@@ -39,14 +41,20 @@ class Config(context: Context) {
 
     fun regenerateToken(): String = generateToken().also { token = it }
 
-    /**
-     * The user's own OpenAI API key, which pays for transcribing the watch's
-     * audio stream. Blank until they paste one; without it the stream is
-     * refused.
-     */
+    /** Shared by live dictation and queued recordings; text needs no key. */
     var openAiKey: String
         get() = secrets.get(KEY_OPENAI).orEmpty()
         set(value) = secrets.put(KEY_OPENAI, value.trim().ifEmpty { null })
+
+    val liveModel: String
+        get() = prefs.getString(KEY_LIVE_MODEL, null) ?: OpenAiTranscriber.DEFAULT_MODEL
+    val fileModel: String
+        get() = prefs.getString(KEY_FILE_MODEL, null) ?: OpenAiFileTranscriber.DEFAULT_MODEL
+
+    fun saveModels(live: String, file: String) = prefs.edit {
+        putString(KEY_LIVE_MODEL, live.trim().ifEmpty { null })
+        putString(KEY_FILE_MODEL, file.trim().ifEmpty { null })
+    }
 
     /** Whether the user wants the server up — also what the boot receiver checks. */
     var enabled: Boolean
@@ -126,6 +134,8 @@ class Config(context: Context) {
     companion object {
         private const val KEY_PORT = "port"
         private const val KEY_TOKEN = "token"
+        private const val KEY_LIVE_MODEL = "live_model"
+        private const val KEY_FILE_MODEL = "file_model"
         private const val KEY_OPENAI = "openai_key"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_START_FAILURE = "last_start_failure"

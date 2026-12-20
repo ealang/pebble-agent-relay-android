@@ -7,7 +7,7 @@ import org.json.JSONObject
  * processing state: that lives in the marker files next to it.
  */
 data class Meta(
-    /** The message text to forward. Required — the endpoint rejects blank. */
+    /** Original text from the sender, empty for a recording-only payload. */
     val text: String,
     /** Epoch milliseconds, as the sender reported it. 0 when absent. */
     val recordedAtMs: Long,
@@ -15,12 +15,16 @@ data class Meta(
     val client: String?,
     /** Epoch milliseconds when we received it. */
     val receivedAtMs: Long,
+    val recordingOnly: Boolean = false,
+    val deliveryId: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("text", text)
         .put("recorded_at_ms", recordedAtMs)
         .put("client", client ?: JSONObject.NULL)
         .put("received_at_ms", receivedAtMs)
+        .put("recording_only", recordingOnly)
+        .put("delivery_id", deliveryId)
 
     companion object {
         fun fromJson(json: JSONObject): Meta = Meta(
@@ -28,6 +32,8 @@ data class Meta(
             recordedAtMs = json.optLong("recorded_at_ms"),
             client = json.stringOrNull("client"),
             receivedAtMs = json.optLong("received_at_ms"),
+            recordingOnly = json.optBoolean("recording_only"),
+            deliveryId = json.stringOrNull("delivery_id"),
         )
     }
 }

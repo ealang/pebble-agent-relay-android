@@ -3,6 +3,9 @@ package io.github.ealang.agentrelay.pipeline
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
+import io.github.ealang.agentrelay.transcribe.FileTranscription
+import java.io.File
+import org.json.JSONObject
 
 /**
  * The one thread that mutates the queue past enqueue. Inbound surface:
@@ -15,6 +18,7 @@ class PipelineWorker(
     private val store: MessageStore,
     private val log: PipelineLog,
     private val telegramSender: TelegramSender,
+    private val transcribe: (File) -> FileTranscription,
     private val onDrainFinished: (DrainReport) -> Unit,
 ) {
 
@@ -93,7 +97,7 @@ class PipelineWorker(
 
             when (result) {
                 is StepResult.Success -> {
-                    if (item.processorState(PROCESSOR_TELEGRAM) != null) {
+                    if (item.hasProcessorState(PROCESSOR_TELEGRAM)) {
                         // Handed off: the item stays as the record that the
                         // outbox owes a confirmation, and does not block the
                         // items behind it. Deletion is the confirmation's job.
@@ -145,8 +149,15 @@ class PipelineWorker(
      * outbox and only awaits confirmation.
      */
     private fun process(item: MessageStore.Item): StepResult {
-        if (item.processorState(PROCESSOR_TELEGRAM) != null) {
+        if (item.hasProcessorState(PROCESSOR_TELEGRAM)) {
+            if (item.processorState(PROCESSOR_TELEGRAM) == null) {
+                return StepResult.Permanent("Unreadable Telegram checkpoint")
+            }
             return StepResult.Success // handed off; the caller reconciles
+        }
+
+        if (item.meta.recordingOnly) {
+            return processRecording(item)
         }
 
         val text = item.meta.text
@@ -160,8 +171,39 @@ class PipelineWorker(
         return telegramSender.send(item, text)
     }
 
+    /**
+     * A saved result, not the absence of audio, is the commit point. A crash
+     * between saving and deleting can leave both files; the transcript wins.
+     * Never repeat a paid request merely because a checkpoint is unreadable.
+     */
+    private fun processRecording(item: MessageStore.Item): StepResult {
+        val text = if (item.hasProcessorState(PROCESSOR_TRANSCRIPTION)) {
+            val saved = item.processorState(PROCESSOR_TRANSCRIPTION)?.opt("text") as? String
+            if (saved.isNullOrBlank()) return StepResult.Permanent("Unreadable transcript checkpoint")
+            saved
+        } else {
+            when (val result = transcribe(item.recording)) {
+                is FileTranscription.Retry -> return StepResult.Transient(result.reason)
+                is FileTranscription.Failed -> return StepResult.Permanent(result.reason)
+                is FileTranscription.Text -> {
+                    if (result.value.isBlank()) return StepResult.Permanent("Empty transcript")
+                    store.writeProcessorState(
+                        item,
+                        PROCESSOR_TRANSCRIPTION,
+                        JSONObject().put("text", result.value),
+                    )
+                    log.record(item.name, "transcribed")
+                    result.value
+                }
+            }
+        }
+        store.releaseRecording(item)
+        return telegramSender.send(item, text)
+    }
+
     companion object {
         private const val TAG = "agent-relay"
+        const val PROCESSOR_TRANSCRIPTION = "transcription"
         const val PROCESSOR_TELEGRAM = "telegram"
     }
 }

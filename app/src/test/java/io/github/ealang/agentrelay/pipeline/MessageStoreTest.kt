@@ -182,4 +182,49 @@ class MessageStoreTest {
         val b = store.enqueue(meta(1_700_000_000_000L))
         assertTrue(a.name != b.name)
     }
+
+    @Test
+    fun `retries of the same delivery are ignored even if the encoding changes`() {
+        val store = MessageStore(temp.root)
+        val audio = temp.newFile().apply { writeText("one") }
+        val message = meta(text = "").copy(deliveryId = "delivery-1")
+        store.complete(store.enqueueOnce(message, audio)!!)
+        audio.writeText("two")
+        assertNull(MessageStore(temp.root).enqueueOnce(message, audio))
+        assertNotNull(store.enqueueOnce(message.copy(deliveryId = "delivery-2"), audio))
+    }
+
+    @Test
+    fun `without delivery id recording content distinguishes matching timestamps`() {
+        val store = MessageStore(temp.root)
+        val audio = temp.newFile().apply { writeText("one") }
+        assertNotNull(store.enqueueOnce(meta(text = ""), audio))
+        assertNull(store.enqueueOnce(meta(text = ""), audio))
+        audio.writeText("two")
+        assertNotNull(store.enqueueOnce(meta(text = ""), audio))
+    }
+
+    @Test
+    fun `failed copy does not leave a false receipt`() {
+        val store = MessageStore(temp.root)
+        val file = temp.newFile()
+        val message = meta(text = "").copy(deliveryId = "delivery")
+        val failed = runCatching { store.enqueueOnce(message, file) }.exceptionOrNull()
+        assertTrue(failed is java.io.IOException)
+        assertTrue(store.pending().isEmpty())
+        file.writeText("retry")
+        assertNotNull(store.enqueueOnce(message, file))
+    }
+
+    @Test
+    fun `death after writing receipt but before publishing is recoverable`() {
+        val store = MessageStore(temp.root)
+        val item = store.enqueueOnce(meta())!!
+        assertTrue(File(item.dir, "meta.json").renameTo(File(item.dir, "admission")))
+        val next = MessageStore(temp.root)
+        assertTrue(next.pending().isEmpty())
+        assertNotNull(next.enqueueOnce(meta()))
+        assertNull(next.enqueueOnce(meta()))
+        assertEquals(1, next.pending().size)
+    }
 }

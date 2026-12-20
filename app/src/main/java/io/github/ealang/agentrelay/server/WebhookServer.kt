@@ -6,6 +6,7 @@ import fi.iki.elonen.NanoWSD
 import io.github.ealang.agentrelay.pipeline.Meta
 import io.github.ealang.agentrelay.transcribe.Transcriber
 import java.io.ByteArrayInputStream
+import java.io.File
 import org.json.JSONObject
 
 /**
@@ -34,7 +35,7 @@ class WebhookServer(
      * 500 so the sender retries. A finished audio stream is admitted the
      * same way, from the transcriber's thread.
      */
-    private val enqueue: (Meta) -> Unit,
+    private val enqueue: (Meta, File?) -> Unit,
     /**
      * Starts transcribing one audio stream, or returns null when no
      * transcription is set up. Asked per stream, so a key saved while the
@@ -48,7 +49,7 @@ class WebhookServer(
     }
 
     override fun openWebSocket(handshake: IHTTPSession): WebSocket =
-        StreamSocket(handshake, token, log, transcribe, enqueue)
+        StreamSocket(handshake, token, log, transcribe) { enqueue(it, null) }
 
     final override fun serve(session: IHTTPSession): Response {
         // A browser-style client cannot put a header on a WebSocket, so the
@@ -59,7 +60,7 @@ class WebhookServer(
         }
         val response = handle(session)
         // One line per request, with the reason when it was turned away:
-        // a wrong token, a recording-only payload and a mistyped path are
+        // a wrong token, a missing payload and a mistyped path are
         // the usual setup mistakes, and the debug log is where they show.
         val why = (response as? Rejection)?.why
         log("${session.method} ${session.uri} → ${response.status.description}" +
@@ -101,9 +102,8 @@ class WebhookServer(
             return reject(Response.Status.PAYLOAD_TOO_LARGE, "body too large")
         }
 
-        // For multipart, parseBody spills file parts (an attached recording,
-        // which this app ignores) to NanoHTTPD temp files, deleted when the
-        // request ends, and leaves text fields in session.parameters.
+        // Only NanoHTTPD's temp paths are trusted; never open a form value
+        // or the supplied filename. The store must copy before we return.
         val files = HashMap<String, String>()
         try {
             session.parseBody(files)
@@ -113,14 +113,19 @@ class WebhookServer(
         }
 
         val text = session.parameters["transcription"]?.firstOrNull()?.trim()
-        if (text.isNullOrBlank()) {
-            // This app forwards text; it cannot transcribe. Audio-only
-            // payloads are affirmatively rejected so the sender knows.
-            return reject(Response.Status.BAD_REQUEST, "no transcription present")
+        // With "Both", the supplied text wins. Do not store or upload the audio.
+        val recording = if (text.isNullOrBlank()) {
+            files["audio"]?.let { File(it) }?.takeIf { it.isFile && it.length() > 0 }
+                ?: return reject(Response.Status.BAD_REQUEST, "no transcription or recording present")
+        } else null
+        val expectedSize = session.headers["x-audio-size"]?.toLongOrNull()
+        if (recording != null && expectedSize != null && recording.length() != expectedSize) {
+            return reject(Response.Status.BAD_REQUEST, "recording size mismatch")
         }
 
         val meta = Meta(
-            text = text,
+            text = text.orEmpty(),
+            deliveryId = session.headers["x-index-delivery"]?.trim()?.ifEmpty { null },
             // An ISO-8601 instant ("2026-08-31T22:14:03Z"); epoch
             // milliseconds are accepted too for hand-rolled senders.
             recordedAtMs = session.parameters["recordedAt"]?.firstOrNull()?.trim()?.let { raw ->
@@ -132,7 +137,7 @@ class WebhookServer(
         )
 
         return try {
-            enqueue(meta)
+            enqueue(meta, recording)
             json(Response.Status.OK, JSONObject().put("status", "queued"))
         } catch (e: Exception) {
             Log.e(TAG, "Could not enqueue a webhook message", e)
