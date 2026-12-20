@@ -34,10 +34,10 @@ val TelegramIcon = icon(
         "9.78,18.65 Z",
 )
 
+// Material Notes, matching the Pebble app's Index tab.
 val WebhookIcon = icon(
     "Webhook",
-    "M10,7 H7 a5,5 0,0 0,0,10 H10 v-2 H7 a3,3 0,0 1,0,-6 H10 Z " +
-        "M14,7 H17 a5,5 0,0 1,0,10 H14 v-2 H17 a3,3 0,0 0,0,-6 H14 Z M8,11 h8 v2 H8 Z",
+    "M3,18 h12 v-2 H3 v2 Z M3,6 v2 h18 V6 H3 Z M3,13 h18 v-2 H3 v2 Z",
 )
 
 val MicrophoneIcon = icon(

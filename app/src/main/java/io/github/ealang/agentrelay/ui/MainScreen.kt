@@ -299,7 +299,8 @@ private fun TranscriptionTab(state: ScreenState, actions: ScreenActions) {
             OutlinedTextField(
                 value = keyText,
                 onValueChange = { keyText = it },
-                label = { Text(if (state.openAiKeySet) "Replace the key" else "OpenAI API key") },
+                // Never load the saved secret or the display mask into editable text.
+                placeholder = { Text(if (state.openAiKeySet) "••••••••••••" else "OpenAI API key") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -314,7 +315,7 @@ private fun TranscriptionTab(state: ScreenState, actions: ScreenActions) {
             ) { Text("Save") }
         }
         if (state.openAiKeySet) {
-            TextButton(onClick = { actions.saveOpenAiKey("") }) { Text("Remove the key") }
+            TextButton(onClick = { actions.saveOpenAiKey("") }) { Text("Remove key") }
         }
     }
     SectionCard("Transcription models") {
