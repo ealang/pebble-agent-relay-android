@@ -35,7 +35,7 @@ class OpenAiTranscriber(
     private val resampler = Resampler()
 
     /** Text per turn, in the order the turns first appeared. */
-    private val turns = LinkedHashMap<String, String>()
+    private val turns = LinkedHashMap<String, StringBuilder>()
     private var sentAudio = false
     private var finishing = false
     private var over = false
@@ -135,20 +135,22 @@ class OpenAiTranscriber(
             val turn = event.optString("item_id")
             when (event.optString("type")) {
                 "conversation.item.input_audio_transcription.delta" -> {
-                    val soFar = synchronized(lock) {
+                    val delta = event.optString("delta")
+                    if (delta.isEmpty()) return
+                    synchronized(lock) {
                         if (over) return
-                        turns[turn] = turns[turn].orEmpty() + event.optString("delta")
-                        text()
+                        turns.getOrPut(turn) { StringBuilder() }.append(delta)
                     }
-                    listener.onText(soFar)
+                    listener.onDelta(delta)
                 }
                 "conversation.item.input_audio_transcription.completed" -> {
-                    val (soFar, last) = synchronized(lock) {
+                    val final = synchronized(lock) {
                         if (over) return
-                        turns[turn] = event.optString("transcript")
-                        text() to finishing
+                        turns[turn] = StringBuilder(event.optString("transcript"))
+                        if (!finishing) return
+                        text()
                     }
-                    if (last) end { listener.onDone(soFar) } else listener.onText(soFar)
+                    end { listener.onDone(final) }
                 }
                 "conversation.item.input_audio_transcription.failed", "error" ->
                     end { listener.onError("OpenAI: " + reason(event)) }

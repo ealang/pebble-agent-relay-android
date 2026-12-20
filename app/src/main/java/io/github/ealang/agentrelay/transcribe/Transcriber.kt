@@ -20,8 +20,8 @@ interface Transcriber {
     fun cancel()
 
     interface Listener {
-        /** Everything heard so far, replacing what was reported before. */
-        fun onText(text: String)
+        /** Append this piece to the live preview, including any spaces. */
+        fun onDelta(text: String)
 
         /** The final text. */
         fun onDone(text: String)

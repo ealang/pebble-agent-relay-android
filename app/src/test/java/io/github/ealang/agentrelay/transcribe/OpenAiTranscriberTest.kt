@@ -29,7 +29,7 @@ class OpenAiTranscriberTest {
     /** What the transcriber reported. */
     private val reports = LinkedBlockingQueue<Pair<String, String>>()
     private val listener = object : Transcriber.Listener {
-        override fun onText(text: String) { reports += "text" to text }
+        override fun onDelta(text: String) { reports += "delta" to text }
         override fun onDone(text: String) { reports += "done" to text }
         override fun onError(message: String) { reports += "error" to message }
     }
@@ -97,9 +97,9 @@ class OpenAiTranscriberTest {
         assertEquals(4800 - 6, java.util.Base64.getDecoder().decode(append.getString("audio")).size)
 
         socket.send(delta("a", "Hello"))
-        assertEquals("text" to "Hello", reports.next())
+        assertEquals("delta" to "Hello", reports.next())
         socket.send(delta("a", " wor"))
-        assertEquals("text" to "Hello wor", reports.next())
+        assertEquals("delta" to " wor", reports.next())
 
         transcriber.finish()
         assertEquals("input_audio_buffer.commit", received.next().getString("type"))
@@ -143,9 +143,13 @@ class OpenAiTranscriberTest {
         val socket = sockets.next()
         transcriber.audio(ByteArray(3200))
         socket.send(delta("a", "Hello"))
-        assertEquals("text" to "Hello", reports.next())
+        assertEquals("delta" to "Hello", reports.next())
+        socket.send(delta("a", " "))
+        socket.send(delta("a", "world"))
+        assertEquals("delta" to " ", reports.next())
+        assertEquals("delta" to "world", reports.next())
         transcriber.finish()
-        assertEquals("done" to "Hello", reports.next())
+        assertEquals("done" to "Hello world", reports.next())
     }
 
     @Test

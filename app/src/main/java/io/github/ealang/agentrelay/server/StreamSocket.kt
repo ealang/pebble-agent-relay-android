@@ -23,11 +23,14 @@ import org.json.JSONObject
  * | server | `ready`  |         | the token was right; audio may follow            |
  * | client | `audio`  | `data`  | base64 of 16 kHz mono 16-bit little-endian PCM   |
  * | client | `ping`   |         | keeps the socket inside the listener's read timeout |
- * | server | `text`   | `text`  | everything heard so far, replacing the last one  |
+ * | server | `delta`  | `text`  | append this piece to the live preview            |
  * | client | `end`    |         | the recording is over, and is to be sent         |
- * | server | `done`   | `text`  | the final text, now queued; the server then closes |
+ * | server | `done`   | `heard` | true if a message was queued; the server then closes |
  * | client | `cancel` |         | discard the recording; nothing is sent           |
  * | server | `error`  | `message` | what went wrong; the server then closes        |
+ *
+ * Both `hello` and `ready` carry `version: 2`. Earlier builds used whole
+ * transcripts for both live updates and the final reply.
  *
  * The microphone stream on the watch can stop and start again within one
  * recording (a notification takes the screen), so audio simply resumes on
@@ -40,7 +43,7 @@ import org.json.JSONObject
  * `end` is also the user's confirmation: the final transcript goes on the
  * delivery queue here, and `done` means what the webhook's 200 means, durably
  * queued. A recording with no speech in it queues nothing and still ends in
- * `done`, with an empty text. `cancel` at any point before `done` discards
+ * `done`, with `heard: false`. `cancel` at any point before `done` discards
  * the recording.
  *
  * The audio itself is never kept: it passes through to the transcriber and
@@ -79,9 +82,10 @@ internal class StreamSocket(
             if (type != "hello" || !constantTimeEquals(json.optString("token"), token)) {
                 return fail(if (type == "hello") "wrong token" else "hello expected first")
             }
+            if (json.optInt("version") != VERSION) return fail("Update the watchapp")
             transcriber = transcribe(this) ?: return fail("No OpenAI key set in the app")
             startedAtMs = System.currentTimeMillis()
-            reply(JSONObject().put("type", "ready"))
+            reply(JSONObject().put("type", "ready").put("version", VERSION))
             return
         }
         when (type) {
@@ -111,8 +115,8 @@ internal class StreamSocket(
 
     // --- From the transcriber, on its own threads --------------------------
 
-    override fun onText(text: String) {
-        if (outcome == null) reply(JSONObject().put("type", "text").put("text", text))
+    override fun onDelta(text: String) {
+        if (outcome == null) reply(JSONObject().put("type", "delta").put("text", text))
     }
 
     override fun onDone(text: String) {
@@ -129,7 +133,7 @@ internal class StreamSocket(
             }
             outcome = if (final.isEmpty()) "done, no speech" else "queued, ${final.length} characters"
         }
-        reply(JSONObject().put("type", "done").put("text", final))
+        reply(JSONObject().put("type", "done").put("heard", final.isNotEmpty()))
         finish("done", CloseCode.NormalClosure)
     }
 
@@ -177,6 +181,8 @@ internal class StreamSocket(
     }
 
     companion object {
+        private const val VERSION = 2
+
         /** What a streamed recording reports as [Meta.client]. */
         const val CLIENT_NAME = "pebble-watch"
 

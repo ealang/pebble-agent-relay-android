@@ -29,7 +29,8 @@ class WebhookServerTest {
         @Volatile var cancelled = false
         override fun audio(pcm: ByteArray) {
             bytes += pcm.size
-            if (bytes == 16000) listener.onText("heard $bytes bytes")
+            if (bytes == 3200) listener.onDelta("heard")
+            if (bytes == 16000) listener.onDelta(" $bytes bytes")
         }
         var finalText: String? = null
         override fun finish() = listener.onDone(finalText ?: "final $bytes bytes")
@@ -235,6 +236,10 @@ class WebhookServerTest {
             closed.countDown()
         }
 
+        fun hello(token: String) {
+            send(JSONObject().put("type", "hello").put("version", 2).put("token", token))
+        }
+
         fun send(json: JSONObject) {
             socket.sendText(json.toString(), true).get(5, java.util.concurrent.TimeUnit.SECONDS)
         }
@@ -252,19 +257,24 @@ class WebhookServerTest {
     @Test
     fun `a stream relays the transcriber's text and ends with done`() {
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", token))
-        assertEquals("ready", client.next().getString("type"))
+        client.hello(token)
+        val ready = client.next()
+        assertEquals("ready", ready.getString("type"))
+        assertEquals(2, ready.getInt("version"))
 
         repeat(5) { client.send(audio(0.1)) }
         client.send(JSONObject().put("type", "ping"))
-        val text = client.next()
-        assertEquals("text", text.getString("type"))
-        assertEquals("heard 16000 bytes", text.getString("text"))
+        for (piece in listOf("heard", " 16000 bytes")) {
+            val delta = client.next()
+            assertEquals("delta", delta.getString("type"))
+            assertEquals(piece, delta.getString("text"))
+        }
 
         client.send(JSONObject().put("type", "end"))
         val done = client.next()
         assertEquals("done", done.getString("type"))
-        assertEquals("final 16000 bytes", done.getString("text"))
+        assertTrue(done.getBoolean("heard"))
+        assertTrue(!done.has("text"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
         val meta = enqueued.single()
         assertEquals("final 16000 bytes", meta.text)
@@ -275,13 +285,13 @@ class WebhookServerTest {
     @Test
     fun `a recording with no speech ends in done and queues nothing`() {
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", token))
+        client.hello(token)
         assertEquals("ready", client.next().getString("type"))
         transcribers.single().finalText = "  "
         client.send(JSONObject().put("type", "end"))
         val done = client.next()
         assertEquals("done", done.getString("type"))
-        assertEquals("", done.getString("text"))
+        assertTrue(!done.getBoolean("heard"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals(0, enqueued.size)
     }
@@ -290,7 +300,7 @@ class WebhookServerTest {
     fun `a transcript that cannot be queued is an error, not done`() {
         enqueueError = RuntimeException("disk full")
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", token))
+        client.hello(token)
         assertEquals("ready", client.next().getString("type"))
         client.send(JSONObject().put("type", "end"))
         val error = client.next()
@@ -302,7 +312,7 @@ class WebhookServerTest {
     @Test
     fun `a transcriber error reaches the client and closes the stream`() {
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", token))
+        client.hello(token)
         assertEquals("ready", client.next().getString("type"))
         transcribers.single().listener.onError("service is down")
         val error = client.next()
@@ -314,7 +324,7 @@ class WebhookServerTest {
     @Test
     fun `cancel discards the recording`() {
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", token))
+        client.hello(token)
         assertEquals("ready", client.next().getString("type"))
         client.send(JSONObject().put("type", "cancel"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -326,7 +336,7 @@ class WebhookServerTest {
     fun `a stream is refused when no transcription is set up`() {
         haveTranscriber = false
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", token))
+        client.hello(token)
         val error = client.next()
         assertEquals("error", error.getString("type"))
         assertEquals("No OpenAI key set in the app", error.getString("message"))
@@ -334,9 +344,17 @@ class WebhookServerTest {
     }
 
     @Test
+    fun `an old watchapp cannot start a recording without a working preview`() {
+        val client = StreamClient(port)
+        client.send(JSONObject().put("type", "hello").put("token", token))
+        assertEquals("Update the watchapp", client.next().getString("message"))
+        assertTrue(transcribers.isEmpty())
+    }
+
+    @Test
     fun `a stream with the wrong token is refused and closed`() {
         val client = StreamClient(port)
-        client.send(JSONObject().put("type", "hello").put("token", "wrong"))
+        client.hello("wrong")
         val error = client.next()
         assertEquals("error", error.getString("type"))
         assertEquals("wrong token", error.getString("message"))
