@@ -6,12 +6,14 @@ The same app supports both [Index](https://repebble.com/index) and Pebble:
 - **Index**: Choose **Transcription** to forward Pebble text, or **Recording** to
   send M4A audio to OpenAI for transcription. With **Both**, supplied text takes
   priority. Use the default multipart format, not JSON.
-- **Pebble**: [watchapp](https://apps.repebble.com/69bcd8669ec641129e098dd3). It talks to
-  the same local server: paste the server's token into the watchapp's settings. On watches
-  that can stream their microphone the app transcribes the audio itself, with your own
-  OpenAI API key, and the watch shows the text as you speak.
+- **Pebble**: With the matching webhook-based [watchapp](https://github.com/ealang/pebble-agent-relay-watchapp),
+  copy the local webhook URL and bearer header into the watchapp settings. The
+  streaming watchapp uses the companion's live OpenAI transcription and displays
+  text as you speak.
 
-Messages are buffered in case the phone is offline.
+This branch no longer accepts the older PebbleKit delivery protocol. Use a matching
+watchapp and companion build. Live dictation needs an internet connection;
+only finished transcripts and uploaded Index recordings enter the durable queue.
 
 Download the [latest release](https://github.com/ealang/pebble-agent-relay-android/releases).
 
