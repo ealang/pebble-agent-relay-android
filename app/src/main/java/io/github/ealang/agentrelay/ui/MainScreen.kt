@@ -397,7 +397,7 @@ private fun ServerHeader(state: ScreenState, failing: Boolean, actions: ScreenAc
             when {
                 !state.serverWanted -> StatusLine("Must be enabled for watch and Index support")
                 state.serverRunning ->
-                    StatusLine("Listening on 127.0.0.1:${state.port} (POST /index).")
+                    StatusLine("Listening on 127.0.0.1:${state.port}")
                 // Bind failures keep the service alive and retrying, so they
                 // are a live flag on the service rather than a persisted
                 // last-failure; checked first because it is the fresher fact.
