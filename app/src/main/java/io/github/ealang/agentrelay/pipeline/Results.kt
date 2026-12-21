@@ -7,6 +7,9 @@ package io.github.ealang.agentrelay.pipeline
 sealed interface StepResult {
     data object Success : StepResult
 
+    /** Nothing to deliver. Remove the item without counting it as sent or failed. */
+    data class Skipped(val why: String) : StepResult
+
     /** Will succeed later — the item stays at the head and blocks the queue. */
     data class Transient(val why: String) : StepResult
 

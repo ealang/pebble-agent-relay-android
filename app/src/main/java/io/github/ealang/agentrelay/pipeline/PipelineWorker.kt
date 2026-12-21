@@ -120,6 +120,10 @@ class PipelineWorker(
                         store.complete(item)
                     }
                 }
+                is StepResult.Skipped -> {
+                    log.record(item.name, "skipped", result.why)
+                    store.complete(item)
+                }
                 is StepResult.Permanent -> {
                     newlyFailed++
                     log.record(item.name, "failed", result.why)
@@ -161,12 +165,7 @@ class PipelineWorker(
         }
 
         val text = item.meta.text
-        if (text.isBlank()) {
-            // A pocket press or silence. Completing it quietly is the
-            // designed outcome, not an error.
-            log.record(item.name, "skipped", "blank text")
-            return StepResult.Success
-        }
+        if (text.isBlank()) return StepResult.Skipped("blank text")
 
         return telegramSender.send(item, text)
     }
@@ -183,10 +182,11 @@ class PipelineWorker(
             saved
         } else {
             when (val result = transcribe(item.recording)) {
+                FileTranscription.NoSpeech -> return StepResult.Skipped("no speech")
                 is FileTranscription.Retry -> return StepResult.Transient(result.reason)
                 is FileTranscription.Failed -> return StepResult.Permanent(result.reason)
                 is FileTranscription.Text -> {
-                    if (result.value.isBlank()) return StepResult.Permanent("Empty transcript")
+                    if (result.value.isBlank()) return StepResult.Skipped("no speech")
                     store.writeProcessorState(
                         item,
                         PROCESSOR_TRANSCRIPTION,

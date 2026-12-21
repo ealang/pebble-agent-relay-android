@@ -40,7 +40,15 @@ class OpenAiFileTranscriberTest {
     }
 
     @Test
-    fun `temporary failures retry while configuration and unusable responses park`() {
+    fun `successful responses without text are no speech`() {
+        for (body in listOf("{}", """{"text":null}""", """{"text":""}""", """{"text":"   "}""")) {
+            server.enqueue(MockResponse().setBody(body))
+            assertEquals(FileTranscription.NoSpeech, transcriber.transcribe(file, "test-key", "model"))
+        }
+    }
+
+    @Test
+    fun `temporary failures retry while configuration and malformed responses park`() {
         fun result(code: Int, body: String = "private body"): FileTranscription {
             server.enqueue(MockResponse().setResponseCode(code).setBody(body))
             return transcriber.transcribe(file, "test-key", OpenAiFileTranscriber.DEFAULT_MODEL)
@@ -51,7 +59,7 @@ class OpenAiFileTranscriberTest {
             assertEquals(false, error.reason.contains("private body"))
         }
         assertTrue(result(429, """{"error":{"code":"insufficient_quota"}}""") is FileTranscription.Failed)
-        for (body in listOf("invalid", "{}", """{"text":null}""", """{"text":" "}""")) {
+        for (body in listOf("invalid", """{"error":{"code":"failed"}}""", """{"text":42}""")) {
             assertTrue(result(200, body) is FileTranscription.Failed)
         }
     }

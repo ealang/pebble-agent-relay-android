@@ -40,6 +40,8 @@ separate live and file model settings. Text-only messages need no OpenAI key.
 The webhook acknowledges receipt once the message is stored on the phone.
 Recording-only messages stay in the same queue as text. The worker saves
 the transcript before removing the audio and handing text to Telegram.
+If transcription succeeds without usable text, the worker logs “skipped — no
+speech” and discards the recording without counting it as sent or failed.
 Temporary errors hold the queue in order. Failed recordings (for example,
 a missing key) stay on the phone until retried or discarded in **Debug log**.
 Once saved, a transcript is reused on delivery retries.

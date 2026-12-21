@@ -12,6 +12,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 sealed interface FileTranscription {
+    data object NoSpeech : FileTranscription
     data class Text(val value: String) : FileTranscription
     data class Retry(val reason: String) : FileTranscription
     data class Failed(val reason: String) : FileTranscription
@@ -51,9 +52,17 @@ class OpenAiFileTranscriber(
                 val status = "OpenAI transcription: HTTP " + response.code
                 when (response.code) {
                     200 -> {
-                        val text = (JSONObject(response.body!!.string()).opt("text") as? String)?.trim()
-                        if (text.isNullOrBlank()) FileTranscription.Failed("No transcript returned")
-                        else FileTranscription.Text(text)
+                        val json = JSONObject(response.body!!.string())
+                        // Silence can come back with a blank or absent transcript.
+                        // An explicit provider error or malformed payload is not silence.
+                        val text = json.opt("text")
+                        when {
+                            !json.isNull("error") -> FileTranscription.Failed("OpenAI transcription error")
+                            json.isNull("text") -> FileTranscription.NoSpeech
+                            text !is String -> FileTranscription.Failed("Invalid OpenAI transcription response")
+                            text.isBlank() -> FileTranscription.NoSpeech
+                            else -> FileTranscription.Text(text.trim())
+                        }
                     }
                     429 -> {
                         val quota = runCatching {

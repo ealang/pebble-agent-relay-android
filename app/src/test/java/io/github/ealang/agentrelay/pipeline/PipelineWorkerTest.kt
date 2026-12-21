@@ -144,8 +144,35 @@ class PipelineWorkerTest {
         val report = worker(store, sender).drain()
 
         assertEquals(emptyList<String>(), sender.sent)
-        assertEquals(1, report.completed)
+        assertEquals(0, report.completed)
         assertEquals(0, store.pending().size)
+    }
+
+    @Test
+    fun `no speech logs and discards Index and watch recordings without blocking or counting a send`() {
+        val store = MessageStore(temp.root)
+        val skipped = listOf(false, true).map { watch ->
+            val source = temp.newFile().apply { writeText("sample") }
+            store.enqueue(meta(text = "").copy(watchAudio = watch), source)
+        }
+        store.enqueue(meta(text = "next"))
+        val sender = FakeSender()
+        val events = mutableListOf<Triple<String, String, String?>>()
+        val log = object : PipelineWorker.PipelineLog {
+            override fun record(item: String, event: String, detail: String?) {
+                events += Triple(item, event, detail)
+            }
+        }
+        val report = PipelineWorker(store, log, sender, { FileTranscription.NoSpeech }) {}.drain()
+        assertEquals(listOf("next"), sender.sent)
+        assertEquals(DrainReport(1, null, 0), report)
+        for (item in skipped) {
+            assertTrue(!item.dir.exists())
+            assertEquals(listOf(Triple(item.name, "skipped", "no speech")), events.filter { it.first == item.name })
+        }
+        val restarted = MessageStore(temp.root)
+        assertTrue(restarted.pending().isEmpty())
+        assertTrue(restarted.failed().isEmpty())
     }
 
     @Test
