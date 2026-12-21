@@ -393,9 +393,9 @@ private fun ServerHeader(state: ScreenState, failing: Boolean, actions: ScreenAc
             },
         )
         Column(Modifier.weight(1f)) {
-            Text("Relay server", style = MaterialTheme.typography.titleLarge)
+            Text("Server", style = MaterialTheme.typography.titleLarge)
             when {
-                !state.serverWanted -> StatusLine("Off — the watchapp and Index reach this app through it.")
+                !state.serverWanted -> StatusLine("Not enabled. Required for watch and Index support.")
                 state.serverRunning ->
                     StatusLine("Listening on 127.0.0.1:${state.port} (POST /index).")
                 // Bind failures keep the service alive and retrying, so they
