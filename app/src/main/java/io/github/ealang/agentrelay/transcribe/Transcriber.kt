@@ -1,9 +1,8 @@
 package io.github.ealang.agentrelay.transcribe
 
 /**
- * One recording being turned into text as it arrives. Whatever does the
- * work (a cloud service now, possibly a local model later) sits behind
- * this, so the audio stream knows nothing about it.
+ * One live transcription attempt. A preview failure does not prevent the
+ * caller from retaining and submitting the original recording.
  *
  * A transcriber reports through its [Listener], from any thread, and ends
  * with exactly one of [Listener.onDone] or [Listener.onError] unless it is
@@ -26,7 +25,7 @@ interface Transcriber {
         /** The final text. */
         fun onDone(text: String)
 
-        /** A sentence for the watch's screen. */
+        /** Live results are unreliable. Do not submit the preview as final text. */
         fun onError(message: String)
     }
 }

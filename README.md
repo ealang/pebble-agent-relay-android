@@ -12,8 +12,20 @@ The same app supports both [Index](https://repebble.com/index) and Pebble:
   text as you speak.
 
 This branch no longer accepts the older PebbleKit delivery protocol. Use a matching
-watchapp and companion build. Live dictation needs an internet connection;
-only finished transcripts and uploaded Index recordings enter the durable queue.
+watchapp and companion build. The live preview needs internet access; the
+watch must stay connected to the phone through submission.
+
+While recording, Android buffers the original watch audio in private temporary
+storage. Select queues the completed transcript. If the live connection fails
+or no final result arrives within 10 seconds of Select, Android queues the
+whole recording instead, **not** the partial preview. The file model transcribes
+it when connectivity permits. Cancel discards the recording. Unsubmitted audio
+is not recovered after a process restart. File fallback is limited to 12 minutes
+30 seconds (24 MB of PCM); longer live sessions can still send completed text.
+
+**Sent** means the phone accepted the message, not that Telegram delivered it.
+A watchapp without the offline indicator may show a frozen or blank preview
+while audio continues to reach the phone.
 
 Download the [latest release](https://github.com/ealang/pebble-agent-relay-android/releases).
 

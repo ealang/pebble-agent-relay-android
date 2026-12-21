@@ -139,7 +139,7 @@ class OpenAiTranscriberTest {
     }
 
     @Test
-    fun `a final transcript that never comes falls back to the pieces`() {
+    fun `timeout reports a failure instead of submitting preview text`() {
         serveWebSocket()
         val transcriber = start(finishTimeoutMs = 200)
         val socket = sockets.next()
@@ -151,7 +151,9 @@ class OpenAiTranscriberTest {
         assertEquals("delta" to " ", reports.next())
         assertEquals("delta" to "world", reports.next())
         transcriber.finish()
-        assertEquals("done" to "Hello world", reports.next())
+        assertEquals("error" to "OpenAI did not answer", reports.next())
+        socket.send(completed("a", "late"))
+        assertNull(reports.poll(200, TimeUnit.MILLISECONDS))
     }
 
     @Test

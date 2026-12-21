@@ -52,7 +52,7 @@ class MessageStore(root: File) {
             Meta.fromJson(JSONObject(File(dir, META).readText()))
         }
 
-        internal val recording: File get() = File(dir, RECORDING)
+        internal val recording: File get() = recordingFile(dir, meta)
 
         /** Checkpoints are independent: transcription output and Telegram handoff. */
         fun hasProcessorState(processor: String): Boolean = File(dir, "$processor.json").exists()
@@ -89,7 +89,7 @@ class MessageStore(root: File) {
         val item = Item(home)
         try {
             if (recording != null) {
-                FileOutputStream(item.recording).use { out ->
+                FileOutputStream(recordingFile(home, meta)).use { out ->
                     val size = recording.inputStream().use { it.copyTo(out) }
                     if (size == 0L || size != recording.length()) throw IOException("incomplete recording")
                     out.fd.sync()
@@ -240,7 +240,9 @@ class MessageStore(root: File) {
          * enqueue takes milliseconds; a day is generous for both.
          */
         private const val RETENTION_MS = 24L * 60 * 60 * 1000
-        private const val RECORDING = "recording.m4a"
+        private fun recordingFile(home: File, meta: Meta) =
+            File(home, if (meta.watchAudio) "recording.wav" else "recording.m4a")
+
         private const val ADMISSION = "admission"
         private const val META = "meta.json"
     }

@@ -287,7 +287,7 @@ private fun TranscriptionTab(state: ScreenState, actions: ScreenActions) {
     SectionCard("OpenAI") {
         StatusLine(if (state.openAiKeySet) "API key saved" else "Not set up")
         Text(
-            "Used for live dictation and Index recordings. Pebble transcripts don't need a key.",
+            "Used for live dictation and saved recordings. Pebble transcripts don't need a key.",
             style = MaterialTheme.typography.bodySmall,
         )
         var keyText by remember(state.openAiKeySet) { mutableStateOf("") }

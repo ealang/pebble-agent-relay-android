@@ -1,6 +1,11 @@
 package io.github.ealang.agentrelay.pipeline
 
+import io.github.ealang.agentrelay.server.WatchRecording
 import io.github.ealang.agentrelay.transcribe.FileTranscription
+import io.github.ealang.agentrelay.transcribe.OpenAiFileTranscriber
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -287,5 +292,48 @@ class PipelineWorkerTest {
         val failed = store.failed().single()
         assertEquals("audio", failed.recording.readText())
         assertEquals(false, failed.hasProcessorState(PipelineWorker.PROCESSOR_TRANSCRIPTION))
+    }
+
+    @Test
+    fun `deferred WAV survives restart and file retry then reuses its checkpoint on Telegram retry`() {
+        val original = meta(text = "").copy(client = "pebble-watch", watchAudio = true)
+        val audio = WatchRecording(temp.root).use { recording ->
+            recording.append(ByteArray(3200) { it.toByte() })
+            val wav = recording.seal()!!
+            MessageStore(temp.root).enqueueOnce(original, wav)
+            wav.readBytes()
+        }
+        val sender = FakeSender().apply { sendResult = StepResult.Transient("wait") }
+        MockWebServer().use { cloud ->
+            cloud.enqueue(MockResponse().setResponseCode(503))
+            cloud.enqueue(MockResponse().setBody("""{"text":"complete"}"""))
+            val uploader = OpenAiFileTranscriber(OkHttpClient(), cloud.url("/file").toString())
+            fun restart(): PipelineWorker {
+                val store = MessageStore(temp.root)
+                return PipelineWorker(store, silentLog, sender, {
+                    uploader.transcribe(it, "test-key", "file-model")
+                }) {}
+            }
+            assertNotNull(restart().drain().blockedOn)
+            val item = MessageStore(temp.root).pending().single()
+            assertTrue(item.meta.watchAudio && item.meta.recordingOnly)
+            assertTrue(audio.contentEquals(item.recording.readBytes()))
+            assertTrue(sender.sent.isEmpty())
+
+            assertNotNull(restart().drain().blockedOn)
+            assertTrue(!item.recording.exists())
+            assertEquals("complete", item.processorState("transcription")!!.getString("text"))
+            assertEquals(2, cloud.requestCount)
+            repeat(2) {
+                val form = cloud.takeRequest().body.readByteArray().toString(Charsets.ISO_8859_1)
+                assertTrue("recording.wav" in form && "audio/wav" in form && "file-model" in form)
+                assertTrue(audio.toString(Charsets.ISO_8859_1) in form)
+            }
+            sender.sendResult = StepResult.Success
+            assertEquals(1, worker(MessageStore(temp.root), sender).drain().completed)
+            assertEquals(listOf("complete", "complete"), sender.sent)
+            assertEquals(2, cloud.requestCount)
+            assertTrue(MessageStore(temp.root).pending().isEmpty())
+        }
     }
 }

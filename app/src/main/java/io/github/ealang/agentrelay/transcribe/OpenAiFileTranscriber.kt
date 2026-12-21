@@ -35,9 +35,12 @@ class OpenAiFileTranscriber(
         if (key.any { it !in '!'..'~' }) return FileTranscription.Failed("Invalid OpenAI key")
         if (!file.isFile || file.length() == 0L) return FileTranscription.Failed("Missing recording")
 
+        val wav = file.extension == "wav"
+        val name = if (wav) "recording.wav" else "recording.m4a"
+        val mime = if (wav) "audio/wav" else "audio/mp4"
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("model", model)
-            .addFormDataPart("file", "recording.m4a", file.asRequestBody("audio/mp4".toMediaType()))
+            .addFormDataPart("file", name, file.asRequestBody(mime.toMediaType()))
             .build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $key")
             .post(body).build()

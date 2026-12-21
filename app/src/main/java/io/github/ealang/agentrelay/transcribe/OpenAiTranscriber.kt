@@ -2,6 +2,7 @@ package io.github.ealang.agentrelay.transcribe
 
 import java.util.Base64
 import java.util.Timer
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.schedule
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,20 +36,25 @@ class OpenAiTranscriber(
     private val lock = Any()
     private val resampler = Resampler()
 
-    /** Text per turn, in the order the turns first appeared. */
-    private val turns = LinkedHashMap<String, StringBuilder>()
+    /** Only completed turns can contribute to the message, never preview deltas. */
+    private val turns = LinkedHashMap<String, String?>()
     private var sentAudio = false
     private var finishing = false
     private var over = false
     private var timeout: Timer? = null
 
-    private val socket: WebSocket = client.newWebSocket(
-        Request.Builder().url(url).header("Authorization", "Bearer $key").build(),
-        Events(),
-    )
+    private val socket: WebSocket
 
     init {
-        socket.send(
+        // A fast handshake failure may call end() on another thread before
+        // newWebSocket returns. Publish the socket before releasing the lock.
+        synchronized(lock) {
+            socket = client.newBuilder().pingInterval(5, TimeUnit.SECONDS).build().newWebSocket(
+                Request.Builder().url(url).header("Authorization", "Bearer $key").build(),
+                Events(),
+            )
+        }
+        send(
             JSONObject()
                 .put("type", "session.update")
                 .put(
@@ -70,13 +76,17 @@ class OpenAiTranscriber(
         )
     }
 
+    private fun send(message: String) {
+        if (!socket.send(message)) end { listener.onError("Cannot reach OpenAI") }
+    }
+
     override fun audio(pcm: ByteArray) {
         val converted = synchronized(lock) {
             if (over || finishing) return
             resampler.feed(pcm).also { if (it.isNotEmpty()) sentAudio = true }
         }
         if (converted.isEmpty()) return
-        socket.send(
+        send(
             JSONObject()
                 .put("type", "input_audio_buffer.append")
                 .put("audio", Base64.getEncoder().encodeToString(converted))
@@ -90,7 +100,9 @@ class OpenAiTranscriber(
             if (sentAudio) {
                 finishing = true
                 timeout = Timer("transcribe-finish", true).apply {
-                    schedule(finishTimeoutMs) { finishTimedOut() }
+                    schedule(finishTimeoutMs) {
+                        end { listener.onError("OpenAI did not answer") }
+                    }
                 }
             }
             !sentAudio
@@ -98,7 +110,7 @@ class OpenAiTranscriber(
         // Committing an empty buffer is an error on the service's side;
         // nothing recorded is simply no text.
         if (empty) return end { listener.onDone("") }
-        socket.send(JSONObject().put("type", "input_audio_buffer.commit").toString())
+        send(JSONObject().put("type", "input_audio_buffer.commit").toString())
     }
 
     override fun cancel() = end {}
@@ -113,17 +125,6 @@ class OpenAiTranscriber(
         socket.close(1000, null)
         report()
     }
-
-    private fun finishTimedOut() {
-        val text = synchronized(lock) { text() }
-        // Better the words already heard than nothing, when the final
-        // transcript never comes.
-        if (text.isEmpty()) end { listener.onError("OpenAI did not answer") }
-        else end { listener.onDone(text) }
-    }
-
-    private fun text(): String =
-        turns.values.joinToString(" ") { it.trim() }.trim()
 
     private inner class Events : WebSocketListener() {
 
@@ -140,16 +141,16 @@ class OpenAiTranscriber(
                     if (delta.isEmpty()) return
                     synchronized(lock) {
                         if (over) return
-                        turns.getOrPut(turn) { StringBuilder() }.append(delta)
+                        if (turn !in turns) turns[turn] = null
                     }
                     listener.onDelta(delta)
                 }
                 "conversation.item.input_audio_transcription.completed" -> {
                     val final = synchronized(lock) {
                         if (over) return
-                        turns[turn] = StringBuilder(event.optString("transcript"))
-                        if (!finishing) return
-                        text()
+                        turns[turn] = (event.opt("transcript") as? String)?.trim()
+                        if (!finishing || null in turns.values) return
+                        turns.values.joinToString(" ").trim()
                     }
                     end { listener.onDone(final) }
                 }

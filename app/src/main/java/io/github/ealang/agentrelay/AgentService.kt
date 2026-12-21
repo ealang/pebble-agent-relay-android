@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,6 +48,7 @@ import okhttp3.OkHttpClient
  */
 class AgentService : Service() {
 
+    private val watchScratch get() = File(noBackupFilesDir, "watch-scratch")
     private var server: WebhookServer? = null
 
     /** Shared by every transcription; it only opens connections when asked. */
@@ -171,6 +173,12 @@ class AgentService : Service() {
     private fun startPipeline() {
         if (worker != null) return
 
+        // Unconfirmed recordings from a previous process are never sent.
+        // Do not sweep on rebind while another socket might still be closing.
+        if (!scratchCleaned) {
+            watchScratch.deleteRecursively()
+            scratchCleaned = true
+        }
         val store = MessageStore(filesDir).also { store = it }
         val log = DebugLog(filesDir).also { debugLog = it }
         reportProcessExits(log)
@@ -327,6 +335,7 @@ class AgentService : Service() {
         val instance = WebhookServer(
             port = port,
             token = config.token,
+            watchScratch = watchScratch,
             onDied = ::onServerDied,
             log = { line -> debugLog?.record(line) },
             // Runs on NanoHTTPD's request thread. enqueue is thread-safe (it
@@ -470,6 +479,7 @@ class AgentService : Service() {
     }
 
     companion object {
+        private var scratchCleaned = false // main thread, once per process
         private const val TAG = "agent-relay"
         private const val CHANNEL_ID = "agent"
         private const val LEGACY_CHANNEL_ID = "webhook-server"

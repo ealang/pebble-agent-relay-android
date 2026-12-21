@@ -17,6 +17,8 @@ data class Meta(
     val receivedAtMs: Long,
     val recordingOnly: Boolean = false,
     val deliveryId: String? = null,
+    /** Set internally for deferred watch audio, never inferred from a caller-supplied name. */
+    val watchAudio: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("text", text)
@@ -25,6 +27,7 @@ data class Meta(
         .put("received_at_ms", receivedAtMs)
         .put("recording_only", recordingOnly)
         .put("delivery_id", deliveryId)
+        .put("watch_audio", watchAudio)
 
     companion object {
         fun fromJson(json: JSONObject): Meta = Meta(
@@ -34,6 +37,7 @@ data class Meta(
             receivedAtMs = json.optLong("received_at_ms"),
             recordingOnly = json.optBoolean("recording_only"),
             deliveryId = json.stringOrNull("delivery_id"),
+            watchAudio = json.optBoolean("watch_audio"),
         )
     }
 }

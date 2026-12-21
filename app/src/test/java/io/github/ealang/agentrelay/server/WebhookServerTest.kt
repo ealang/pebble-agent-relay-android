@@ -1,5 +1,6 @@
 package io.github.ealang.agentrelay.server
 
+import java.io.File
 import io.github.ealang.agentrelay.pipeline.MessageStore
 import io.github.ealang.agentrelay.pipeline.Meta
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,11 +28,12 @@ import java.net.URL
 class WebhookServerTest {
 
     @get:Rule val temp = TemporaryFolder()
+    private val scratch by lazy { File(temp.root, "scratch") }
     private val store by lazy { MessageStore(temp.root) }
     private val token = "test-token"
     private val enqueued = mutableListOf<Meta>()
     private var enqueueError: Exception? = null
-    private val logged = mutableListOf<String>()
+    private val logged = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     /** Stands in for the transcription service: reports what it was fed. */
     private class FakeTranscriber(val listener: Transcriber.Listener) : Transcriber {
@@ -43,7 +45,12 @@ class WebhookServerTest {
             if (bytes == 16000) listener.onDelta(" $bytes bytes")
         }
         var finalText: String? = null
-        override fun finish() = listener.onDone(finalText ?: "final $bytes bytes")
+        @Volatile var holdFinal = false
+        val finishing = java.util.concurrent.CountDownLatch(1)
+        override fun finish() {
+            finishing.countDown()
+            if (!holdFinal) listener.onDone(finalText ?: "final $bytes bytes")
+        }
         override fun cancel() {
             cancelled = true
         }
@@ -51,6 +58,8 @@ class WebhookServerTest {
 
     private val transcribers = java.util.concurrent.CopyOnWriteArrayList<FakeTranscriber>()
     private var haveTranscriber = true
+    @Volatile private var startOffline = false
+    @Volatile private var factory: ((Transcriber.Listener) -> Transcriber)? = null
 
     private var port = 0
     private lateinit var server: WebhookServer
@@ -61,6 +70,7 @@ class WebhookServerTest {
         server = WebhookServer(
             port = port,
             token = token,
+            watchScratch = scratch,
             onDied = {},
             log = { logged += it },
             enqueue = { meta, recording ->
@@ -69,7 +79,10 @@ class WebhookServerTest {
                 enqueued += meta
             },
             transcribe = { listener ->
-                if (haveTranscriber) FakeTranscriber(listener).also { transcribers += it } else null
+                factory?.invoke(listener) ?: if (haveTranscriber) FakeTranscriber(listener).also {
+                    transcribers += it
+                    if (startOffline) listener.onError("offline")
+                } else null
             },
         )
         server.start()
@@ -344,6 +357,8 @@ class WebhookServerTest {
         assertEquals("final 16000 bytes", meta.text)
         assertEquals("pebble-watch", meta.client)
         assertTrue(meta.recordedAtMs > 0)
+        assertTrue(!store.pending().single().recording.exists())
+        assertTrue(scratch.list()!!.isEmpty())
     }
 
     @Test
@@ -352,6 +367,7 @@ class WebhookServerTest {
         client.hello(token)
         assertEquals("ready", client.next().getString("type"))
         transcribers.single().finalText = "  "
+        client.send(audio(0.2))
         client.send(JSONObject().put("type", "end"))
         val done = client.next()
         assertEquals("done", done.getString("type"))
@@ -374,15 +390,215 @@ class WebhookServerTest {
     }
 
     @Test
-    fun `a transcriber error reaches the client and closes the stream`() {
+    fun `midstream loss preserves both sides of the outage and ignores late results`() {
         val client = StreamClient(port)
         client.hello(token)
         assertEquals("ready", client.next().getString("type"))
-        transcribers.single().listener.onError("service is down")
-        val error = client.next()
-        assertEquals("error", error.getString("type"))
-        assertEquals("service is down", error.getString("message"))
+        val before = ByteArray(3200) { it.toByte() }
+        val after = ByteArray(3200) { (3 * it).toByte() }
+        fun send(bytes: ByteArray) = client.send(JSONObject().put("type", "audio")
+            .put("data", java.util.Base64.getEncoder().encodeToString(bytes)))
+        send(before)
+        assertEquals("heard", client.next().getString("text"))
+        val live = transcribers.single()
+        live.listener.onError("private provider error")
+        assertEquals("transcription_unavailable", client.next().getString("type"))
+        live.listener.onDelta("late preview")
+        live.listener.onDone("partial")
+        live.listener.onError("duplicate")
+        send(after)
+        assertTrue(store.pending().isEmpty())
+        client.send(JSONObject().put("type", "end"))
+        val done = client.next()
+        assertEquals("done", done.getString("type"))
+        assertTrue(done.getBoolean("heard") && done.getBoolean("deferred"))
+        live.listener.onDone("late")
+        assertEquals(3200, live.bytes)
+        assertEquals(1, enqueued.size)
+        val item = MessageStore(temp.root).pending().single()
+        assertTrue(item.meta.recordingOnly && item.meta.watchAudio)
+        assertEquals("", item.meta.text)
+        assertEquals("recording.wav", item.recording.name)
+        val wav = item.recording.readBytes()
+        assertEquals("RIFF", String(wav, 0, 4))
+        assertTrue((before + after).contentEquals(wav.copyOfRange(44, wav.size)))
+        assertTrue(scratch.list()!!.isEmpty())
+        assertTrue(logged.none { "private provider error" in it })
+    }
+
+    private fun offline(): StreamClient {
+        startOffline = true
+        val client = StreamClient(port)
+        client.hello(token)
+        assertEquals("ready", client.next().getString("type"))
+        assertEquals("transcription_unavailable", client.next().getString("type"))
+        return client
+    }
+
+    @Test
+    fun `offline at open queues the original recording`() {
+        val client = offline()
+        client.send(audio(0.1))
+        client.send(JSONObject().put("type", "end"))
+        assertTrue(client.next().getBoolean("deferred"))
+        val item = MessageStore(temp.root).pending().single()
+        assertEquals(3244L, item.recording.length())
+        assertTrue(scratch.list()!!.isEmpty())
+    }
+
+    @Test
+    fun `live recording can exceed the file limit but fallback cannot publish a prefix`() {
+        val chunk = audio(10.0)
+        for (failLive in listOf(false, true)) {
+            val client = StreamClient(port)
+            client.hello(token)
+            client.next()
+            val live = transcribers.last()
+            live.holdFinal = failLive
+            repeat(WatchRecording.MAX_PCM_BYTES / 320000 + 1) { client.send(chunk) }
+            client.send(JSONObject().put("type", "end"))
+            if (failLive) {
+                assertTrue(live.finishing.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                live.listener.onError("connection lost")
+                assertEquals("error", client.next().getString("type"))
+            } else {
+                assertEquals("done", client.next().getString("type"))
+            }
+            assertTrue(scratch.list()!!.isEmpty())
+        }
+        assertEquals("final 24320000 bytes", store.pending().single().meta.text)
+    }
+
+    @Test
+    fun `offline with no microphone data queues nothing`() {
+        val client = offline()
+        client.send(JSONObject().put("type", "end"))
+        val done = client.next()
+        assertEquals("done", done.getString("type"))
+        assertTrue(!done.getBoolean("heard") && !done.optBoolean("deferred"))
+        assertTrue(store.pending().isEmpty())
+        assertTrue(scratch.list()!!.isEmpty())
+    }
+
+    @Test
+    fun `no false success on storage failure when submitting offline`() {
+        enqueueError = java.io.IOException("full")
+        val client = offline()
+        client.send(audio(0.1))
+        client.send(JSONObject().put("type", "end"))
+        assertEquals("error", client.next().getString("type"))
+        assertTrue(store.pending().isEmpty())
+        assertTrue(scratch.list()!!.isEmpty())
+    }
+
+    @Test
+    fun `never submit a truncated sample`() {
+        val client = offline()
+        client.send(JSONObject().put("type", "audio").put("data", "AA=="))
+        client.send(JSONObject().put("type", "end"))
+        assertEquals("error", client.next().getString("type"))
+        assertTrue(store.pending().isEmpty())
+        assertTrue(scratch.list()!!.isEmpty())
+    }
+
+    @Test
+    fun `cancel after preview loss deletes audio without queueing`() {
+        val client = offline()
+        client.send(audio(0.1))
+        client.send(JSONObject().put("type", "cancel"))
         assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(store.pending().isEmpty())
+        assertTrue(scratch.list()!!.isEmpty())
+    }
+
+    @Test
+    fun `a client disappearing before end never submits a recording`() {
+        val client = StreamClient(port)
+        client.hello(token)
+        client.next()
+        client.send(audio(0.1))
+        client.next()
+        client.socket.abort()
+        val until = System.nanoTime() + 3_000_000_000L
+        while (scratch.list()!!.isNotEmpty() && System.nanoTime() < until) Thread.sleep(10)
+        assertTrue(scratch.list()!!.isEmpty())
+        assertTrue(store.pending().isEmpty())
+        assertTrue(transcribers.single().cancelled)
+    }
+
+    @Test
+    fun `a lost client after end preserves the confirmed recording once`() {
+        val client = StreamClient(port)
+        client.hello(token)
+        client.next()
+        val live = transcribers.single()
+        live.holdFinal = true
+        client.send(audio(0.1))
+        client.next()
+        client.send(JSONObject().put("type", "end"))
+        assertTrue(live.finishing.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        client.socket.abort()
+        val until = System.nanoTime() + 3_000_000_000L
+        while (scratch.list()!!.isNotEmpty() && System.nanoTime() < until) Thread.sleep(10)
+        live.listener.onDone("late")
+        assertTrue(scratch.list()!!.isEmpty())
+        assertTrue(store.pending().single().meta.watchAudio)
+        assertEquals(1, enqueued.size)
+    }
+
+    @Test
+    fun `cancel while waiting on the final transcript prevents late admission`() {
+        val client = StreamClient(port)
+        client.hello(token)
+        client.next()
+        val live = transcribers.single()
+        live.holdFinal = true
+        client.send(audio(0.1))
+        client.next()
+        client.send(JSONObject().put("type", "end"))
+        assertTrue(live.finishing.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        client.send(JSONObject().put("type", "cancel"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        live.listener.onDone("late")
+        live.listener.onError("late")
+        assertTrue(scratch.list()!!.isEmpty())
+        assertTrue(store.pending().isEmpty())
+    }
+
+    @Test
+    fun `timeout after Select queues the full WAV and not the preview`() {
+        val cloud = okhttp3.mockwebserver.MockWebServer()
+        val http = OkHttpClient()
+        cloud.enqueue(okhttp3.mockwebserver.MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                if (JSONObject(text).getString("type") == "input_audio_buffer.append") {
+                    webSocket.send("""{"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":"partial"}""")
+                }
+            }
+            override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }))
+        try {
+            val url = cloud.url("/live").toString()
+            factory = { listener ->
+                io.github.ealang.agentrelay.transcribe.OpenAiTranscriber(http, "demo", listener, url, 250)
+            }
+            val client = StreamClient(port)
+            client.hello(token)
+            client.next()
+            client.send(audio(0.1))
+            assertEquals("partial", client.next().getString("text"))
+            repeat(2) { client.send(JSONObject().put("type", "end")) }
+            assertEquals("transcription_unavailable", client.next().getString("type"))
+            assertTrue(client.next().getBoolean("deferred"))
+            assertEquals("", enqueued.single().text)
+            assertEquals(3244L, store.pending().single().recording.length())
+            assertTrue(scratch.list()!!.isEmpty())
+        } finally {
+            http.dispatcher.executorService.shutdownNow()
+            cloud.shutdown()
+        }
     }
 
     @Test

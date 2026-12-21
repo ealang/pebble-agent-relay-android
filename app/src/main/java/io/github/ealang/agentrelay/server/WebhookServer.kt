@@ -25,6 +25,7 @@ class WebhookServer(
     /** Read from config at service start; changing it restarts the service. */
     port: Int,
     private val token: String,
+    private val watchScratch: File,
     onDied: () -> Unit,
     /** One line per request/incident, for the app-wide debug log. */
     private val log: (String) -> Unit,
@@ -33,7 +34,7 @@ class WebhookServer(
      * `worker.wake()`, handed in as a lambda so the server knows nothing
      * about the pipeline. Throwing means "could not queue", answered with a
      * 500 so the sender retries. A finished audio stream is admitted the
-     * same way, from the transcriber's thread.
+     * same way.
      */
     private val enqueue: (Meta, File?) -> Unit,
     /**
@@ -49,7 +50,7 @@ class WebhookServer(
     }
 
     override fun openWebSocket(handshake: IHTTPSession): WebSocket =
-        StreamSocket(handshake, token, log, transcribe) { enqueue(it, null) }
+        StreamSocket(handshake, token, log, transcribe, watchScratch, enqueue)
 
     final override fun serve(session: IHTTPSession): Response {
         // A browser-style client cannot put a header on a WebSocket, so the
