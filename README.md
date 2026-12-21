@@ -32,7 +32,7 @@ Download the [latest release](https://github.com/ealang/pebble-agent-relay-andro
 ## Using it
 
 The app walks you through connecting to Telegram and choosing the chat to
-deliver to. The *Webhook* tab switches on the private `127.0.0.1`
+deliver to. The *Server* tab switches on the private `127.0.0.1`
 endpoint that both the watchapp and the Index voice action use, and shows its
 port and token. The *Transcription* tab holds the optional OpenAI key and
 separate live and file model settings. Text-only messages need no OpenAI key.

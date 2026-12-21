@@ -184,7 +184,7 @@ fun MainScreen(state: ScreenState, actions: ScreenActions, onPoll: () -> Unit) {
                     selected = tab == TAB_WEBHOOK,
                     onClick = { tab = TAB_WEBHOOK },
                     icon = { TabIcon(WebhookIcon, serverFailing(state)) },
-                    label = { Text("Webhook") },
+                    label = { Text("Server") },
                 )
                 NavigationBarItem(
                     selected = tab == TAB_TRANSCRIPTION,
@@ -393,7 +393,7 @@ private fun ServerHeader(state: ScreenState, failing: Boolean, actions: ScreenAc
             },
         )
         Column(Modifier.weight(1f)) {
-            Text("Webhook server", style = MaterialTheme.typography.titleLarge)
+            Text("Relay server", style = MaterialTheme.typography.titleLarge)
             when {
                 !state.serverWanted -> StatusLine("Off — the watchapp and Index reach this app through it.")
                 state.serverRunning ->
