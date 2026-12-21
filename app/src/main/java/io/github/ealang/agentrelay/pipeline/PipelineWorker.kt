@@ -3,6 +3,7 @@ package io.github.ealang.agentrelay.pipeline
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
+import io.github.ealang.agentrelay.dump.RecordingDumps
 import io.github.ealang.agentrelay.transcribe.FileTranscription
 import java.io.File
 import org.json.JSONObject
@@ -19,6 +20,7 @@ class PipelineWorker(
     private val log: PipelineLog,
     private val telegramSender: TelegramSender,
     private val transcribe: (File) -> FileTranscription,
+    private val dumps: RecordingDumps? = null,
     private val onDrainFinished: (DrainReport) -> Unit,
 ) {
 
@@ -195,6 +197,16 @@ class PipelineWorker(
                     log.record(item.name, "transcribed")
                     result.value
                 }
+            }
+        }
+        // Only the first pass has audio; Telegram retries reuse the checkpoint.
+        if (item.recording.isFile) {
+            val meta = item.meta
+            val time = meta.recordedAtMs.takeIf { it > 0 } ?: meta.receivedAtMs
+            if (meta.watchAudio) {
+                dumps?.watch(meta.dumpSession, time, item.recording, text, live = false)
+            } else {
+                dumps?.index(meta.dumpSession, time, item.recording, text, supplied = false)
             }
         }
         store.releaseRecording(item)

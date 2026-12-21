@@ -19,6 +19,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import io.github.ealang.agentrelay.dump.DumpFolder
+import io.github.ealang.agentrelay.dump.RecordingDumps
 import io.github.ealang.agentrelay.log.DebugLog
 import io.github.ealang.agentrelay.pipeline.DrainReport
 import io.github.ealang.agentrelay.pipeline.MessageStore
@@ -50,6 +52,7 @@ class AgentService : Service() {
 
     private val watchScratch get() = File(noBackupFilesDir, "watch-scratch")
     private var server: WebhookServer? = null
+    private var dumps: RecordingDumps? = null
 
     /** Shared by every transcription; it only opens connections when asked. */
     private val openAi by lazy { OkHttpClient() }
@@ -181,6 +184,7 @@ class AgentService : Service() {
         }
         val store = MessageStore(filesDir).also { store = it }
         val log = DebugLog(filesDir).also { debugLog = it }
+        dumps = DumpFolder(this).create(log)
         reportProcessExits(log)
         gate = RetryGate(main) { worker?.wake() }
 
@@ -197,6 +201,7 @@ class AgentService : Service() {
             store = store,
             log = workerLog,
             telegramSender = delivery,
+            dumps = dumps,
             transcribe = { fileTranscriber.transcribe(it, config.openAiKey, config.fileModel) },
             onDrainFinished = { report -> main.post { onDrainFinished(report) } },
         ).also {
@@ -336,6 +341,7 @@ class AgentService : Service() {
             port = port,
             token = config.token,
             watchScratch = watchScratch,
+            dumps = dumps,
             onDied = ::onServerDied,
             log = { line -> debugLog?.record(line) },
             // Runs on NanoHTTPD's request thread. enqueue is thread-safe (it
@@ -356,6 +362,7 @@ class AgentService : Service() {
                     debugLog?.record("received", meta.client, item.name)
                     worker?.wake()
                 }
+                item != null
             },
             // Runs on the stream's own thread, once per recording.
             transcribe = { listener ->

@@ -1,6 +1,9 @@
 package io.github.ealang.agentrelay.server
 
+import io.github.ealang.agentrelay.dump.RecordingDumps
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executor
 import io.github.ealang.agentrelay.pipeline.MessageStore
 import io.github.ealang.agentrelay.pipeline.Meta
 import okhttp3.MediaType.Companion.toMediaType
@@ -30,6 +33,8 @@ class WebhookServerTest {
     @get:Rule val temp = TemporaryFolder()
     private val scratch by lazy { File(temp.root, "scratch") }
     private val store by lazy { MessageStore(temp.root) }
+    @Volatile private var captureId: String? = null
+    private val samples = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String, ByteArray>>()
     private val token = "test-token"
     private val enqueued = mutableListOf<Meta>()
     private var enqueueError: Exception? = null
@@ -71,12 +76,16 @@ class WebhookServerTest {
             port = port,
             token = token,
             watchScratch = scratch,
+            dumps = RecordingDumps(File(temp.root, "cache"), { captureId }, Executor { it.run() }, { sample ->
+                samples += Triple(sample.name, sample.text, ByteArrayOutputStream().also(sample::writeAudio).toByteArray())
+            }, {}),
             onDied = {},
             log = { logged += it },
             enqueue = { meta, recording ->
                 enqueueError?.let { throw it }
-                store.enqueueOnce(meta, recording)
+                val admitted = store.enqueueOnce(meta, recording)
                 enqueued += meta
+                admitted != null
             },
             transcribe = { listener ->
                 factory?.invoke(listener) ?: if (haveTranscriber) FakeTranscriber(listener).also {
@@ -436,13 +445,16 @@ class WebhookServerTest {
     }
 
     @Test
-    fun `offline at open queues the original recording`() {
+    fun `offline at open still accepts audio and waits for a transcript to export`() {
+        captureId = "enabled"
         val client = offline()
         client.send(audio(0.1))
         client.send(JSONObject().put("type", "end"))
         assertTrue(client.next().getBoolean("deferred"))
         val item = MessageStore(temp.root).pending().single()
+        assertEquals("enabled", item.meta.dumpSession)
         assertEquals(3244L, item.recording.length())
+        assertTrue(samples.isEmpty())
         assertTrue(scratch.list()!!.isEmpty())
     }
 
@@ -662,5 +674,58 @@ class WebhookServerTest {
                 .get(5, java.util.concurrent.TimeUnit.SECONDS)
         }.isFailure
         assertTrue(failed)
+    }
+
+    @Test
+    fun `Both exports exactly one original Index pair without asking for another transcription`() {
+        captureId = "yes"
+        val upload = ByteArray(13000) { it.toByte() }
+        repeat(2) { assertEquals(200, postIndex(upload, "supplied")) }
+        val (name, text, audio) = samples.single()
+        assertEquals("1700000000000_index_pebble", name)
+        assertEquals("supplied", text)
+        assertTrue(upload.contentEquals(audio))
+        assertEquals(false, store.pending().single().meta.recordingOnly)
+    }
+
+    @Test
+    fun `recording only waits for worker and keeps the opt-in across a restart`() {
+        captureId = "active"
+        assertEquals(200, postIndex(byteArrayOf(1, 2, 3)))
+        assertEquals("active", MessageStore(temp.root).pending().single().meta.dumpSession)
+        assertTrue(samples.isEmpty())
+    }
+
+    @Test
+    fun `live dump uses the actual final text and the original unresampled microphone bytes`() {
+        captureId = "enabled"
+        val client = StreamClient(port)
+        client.hello(token)
+        assertEquals("ready", client.next().getString("type"))
+        transcribers.single().finalText = "final words"
+        val bytes = ByteArray(3200) { (it * 17).toByte() }
+        client.send(JSONObject().put("type", "audio").put("data", java.util.Base64.getEncoder().encodeToString(bytes)))
+        assertEquals("heard", client.next().getString("text"))
+        client.send(JSONObject().put("type", "end"))
+        assertEquals("done", client.next().getString("type"))
+        val (name, text, audio) = samples.single()
+        assertEquals(enqueued.single().recordedAtMs.toString() + "_pebble_openai-live", name)
+        assertEquals("final words", text)
+        assertTrue(bytes.contentEquals(audio.copyOfRange(44, audio.size)))
+    }
+
+    @Test
+    fun `cancelling a live stream with audio removes the temporary capture`() {
+        captureId = "enabled"
+        val client = StreamClient(port)
+        client.hello(token)
+        client.next()
+        client.send(audio(0.1))
+        assertEquals("delta", client.next().getString("type"))
+        client.send(JSONObject().put("type", "cancel"))
+        assertTrue(client.closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(samples.isEmpty())
+        assertTrue(File(temp.root, "cache").list().isNullOrEmpty())
+        assertTrue(scratch.list()!!.isEmpty())
     }
 }

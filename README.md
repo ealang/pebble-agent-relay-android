@@ -46,6 +46,31 @@ Temporary errors hold the queue in order. Failed recordings (for example,
 a missing key) stay on the phone until retried or discarded in **Debug log**.
 Once saved, a transcript is reused on delivery retries.
 
+## Local recording dataset (dev branch only)
+
+Recording dumps are available in both debug and release builds of `dev`.
+
+In **Transcription → Recording dumps**, choose a local folder, then enable
+**Save recordings**. It starts off, and choosing a new folder turns it off.
+The folder contains readable audio and UTF-8 transcripts; use a private,
+non-synced location. Delete the exported files yourself when finished.
+
+Each directory starts with Unix milliseconds and contains `transcript.txt`
+(before any Telegram signature) and one original recording:
+
+- `<time>_pebble_openai-live/recording.wav`: the watch's unmodified 16 kHz
+  mono PCM16LE samples wrapped in WAV, before resampling.
+- `<time>_pebble_openai-file/recording.wav`: the same format when a watch
+  recording needed deferred file transcription.
+- `<time>_index_openai-file/recording.m4a`: Index **Recording** with the
+  file transcription result.
+- `<time>_index_pebble/recording.m4a`: Index **Both** with the supplied text.
+  Neither Index option re-encodes the M4A.
+
+Only paired results are exported. Text-only messages and cancelled recordings
+do not create samples. Exports are best-effort, separate from delivery;
+check **Debug log** for failures. This does not provide offline recovery.
+
 ## Building
 
 Standard Android Gradle project; Android Studio opens it as is.

@@ -6,6 +6,9 @@ import io.github.ealang.agentrelay.transcribe.OpenAiFileTranscriber
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import io.github.ealang.agentrelay.dump.RecordingDumps
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executor
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -322,8 +325,35 @@ class PipelineWorkerTest {
     }
 
     @Test
+    fun `queued Index audio exports once after successful transcription and not on Telegram retry`() {
+        val bytes = ByteArray(8192) { it.toByte() }
+        val store = MessageStore(temp.root)
+        val original = meta(text = "").copy(dumpSession = "capture")
+        store.enqueue(original, temp.newFile().apply { writeBytes(bytes) })
+        val sender = FakeSender().apply { sendResult = StepResult.Transient("wait") }
+        val saved = mutableListOf<String>()
+        val dumps = RecordingDumps(temp.newFolder(), { "capture" }, Executor { it.run() }, { sample ->
+            saved += sample.name
+            assertEquals("words", sample.text)
+            assertTrue(bytes.contentEquals(ByteArrayOutputStream().also(sample::writeAudio).toByteArray()))
+        }, {})
+        var attempts = 0
+        val worker = PipelineWorker(store, silentLog, sender, {
+            if (++attempts == 1) FileTranscription.Retry("wait") else FileTranscription.Text("words")
+        }, dumps) {}
+        worker.drain()
+        assertTrue(saved.isEmpty())
+        worker.drain()
+        assertEquals(false, store.pending().single().recording.exists())
+        sender.sendResult = StepResult.Success
+        assertEquals(1, worker.drain().completed)
+        assertEquals(2, attempts)
+        assertEquals(listOf(original.recordedAtMs.toString() + "_index_openai-file"), saved)
+    }
+
+    @Test
     fun `deferred WAV survives restart and file retry then reuses its checkpoint on Telegram retry`() {
-        val original = meta(text = "").copy(client = "pebble-watch", watchAudio = true)
+        val original = meta(text = "").copy(client = "pebble-watch", watchAudio = true, dumpSession = "capture")
         val audio = WatchRecording(temp.root).use { recording ->
             recording.append(ByteArray(3200) { it.toByte() })
             val wav = recording.seal()!!
@@ -331,6 +361,13 @@ class PipelineWorkerTest {
             wav.readBytes()
         }
         val sender = FakeSender().apply { sendResult = StepResult.Transient("wait") }
+        val samples = mutableListOf<String>()
+        val dumps = RecordingDumps(temp.newFolder(), { "capture" }, Executor { it.run() }, { sample ->
+            samples += sample.name
+            assertEquals("complete", sample.text)
+            assertTrue(sample.wav)
+            assertTrue(audio.contentEquals(ByteArrayOutputStream().also(sample::writeAudio).toByteArray()))
+        }, {})
         MockWebServer().use { cloud ->
             cloud.enqueue(MockResponse().setResponseCode(503))
             cloud.enqueue(MockResponse().setBody("""{"text":"complete"}"""))
@@ -339,17 +376,18 @@ class PipelineWorkerTest {
                 val store = MessageStore(temp.root)
                 return PipelineWorker(store, silentLog, sender, {
                     uploader.transcribe(it, "test-key", "file-model")
-                }) {}
+                }, dumps) {}
             }
             assertNotNull(restart().drain().blockedOn)
             val item = MessageStore(temp.root).pending().single()
             assertTrue(item.meta.watchAudio && item.meta.recordingOnly)
             assertTrue(audio.contentEquals(item.recording.readBytes()))
-            assertTrue(sender.sent.isEmpty())
+            assertTrue(sender.sent.isEmpty() && samples.isEmpty())
 
             assertNotNull(restart().drain().blockedOn)
             assertTrue(!item.recording.exists())
             assertEquals("complete", item.processorState("transcription")!!.getString("text"))
+            assertEquals(listOf("${original.recordedAtMs}_pebble_openai-file"), samples)
             assertEquals(2, cloud.requestCount)
             repeat(2) {
                 val form = cloud.takeRequest().body.readByteArray().toString(Charsets.ISO_8859_1)
@@ -360,6 +398,7 @@ class PipelineWorkerTest {
             assertEquals(1, worker(MessageStore(temp.root), sender).drain().completed)
             assertEquals(listOf("complete", "complete"), sender.sent)
             assertEquals(2, cloud.requestCount)
+            assertEquals(1, samples.size)
             assertTrue(MessageStore(temp.root).pending().isEmpty())
         }
     }

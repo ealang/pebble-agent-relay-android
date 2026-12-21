@@ -91,6 +91,8 @@ class ScreenActions(
     val pickChat: (TelegramEngine.ChatHit) -> Unit,
     val saveSignature: (String) -> Unit,
     val saveOpenAiKey: (String) -> Unit,
+    val chooseDumpFolder: () -> Unit,
+    val setDumpEnabled: (Boolean) -> Unit,
     val saveModels: (live: String, file: String) -> Unit,
     val retryAllFailed: () -> Unit,
     val discardAllFailed: () -> Unit,
@@ -124,6 +126,8 @@ class ScreenState(
     val openAiKeySet: Boolean,
     val liveModel: String,
     val fileModel: String,
+    val dumpFolderName: String?,
+    val dumpEnabled: Boolean,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -346,6 +350,25 @@ private fun TranscriptionTab(state: ScreenState, actions: ScreenActions) {
                     (live.trim() != state.liveModel || file.trim() != state.fileModel),
                 onClick = { actions.saveModels(live, file) },
             ) { Text("Save") }
+        }
+    }
+    SectionCard("Recording dumps") {
+        Text(
+            "Save original audio and transcripts for Pebble streams and Index uploads with audio. " +
+                "Files are readable outside the app and remain until you delete them.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        StatusLine(state.dumpFolderName ?: "No output folder selected")
+        TextButton(onClick = actions.chooseDumpFolder) {
+            Text(if (state.dumpFolderName == null) "Choose folder" else "Change folder")
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Save recordings", modifier = Modifier.weight(1f))
+            Switch(
+                checked = state.dumpEnabled,
+                enabled = state.dumpFolderName != null,
+                onCheckedChange = actions.setDumpEnabled,
+            )
         }
     }
 }

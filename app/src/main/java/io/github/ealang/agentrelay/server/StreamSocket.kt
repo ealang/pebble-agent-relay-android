@@ -4,6 +4,7 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoWSD
 import fi.iki.elonen.NanoWSD.WebSocketFrame
 import fi.iki.elonen.NanoWSD.WebSocketFrame.CloseCode
+import io.github.ealang.agentrelay.dump.RecordingDumps
 import io.github.ealang.agentrelay.pipeline.Meta
 import io.github.ealang.agentrelay.transcribe.Transcriber
 import java.io.File
@@ -31,8 +32,9 @@ internal class StreamSocket(
     private val token: String,
     private val log: (String) -> Unit,
     private val transcribe: (Transcriber.Listener) -> Transcriber?,
+    private val dumps: RecordingDumps?,
     private val watchScratch: File,
-    private val enqueue: (Meta, File?) -> Unit,
+    private val enqueue: (Meta, File?) -> Boolean,
 ) : NanoWSD.WebSocket(handshake), Transcriber.Listener {
 
     private enum class Phase { NEW, RECORDING, FINISHING, CLOSED }
@@ -44,6 +46,7 @@ internal class StreamSocket(
     private var finishedAudio: File? = null
     private var exceedsFileLimit = false
     private var startedAtMs = 0L
+    private var dumpSession: String? = null
     private var outcome = "abandoned"
 
     override fun onOpen() {
@@ -77,6 +80,7 @@ internal class StreamSocket(
 
     private fun start() {
         startedAtMs = System.currentTimeMillis()
+        dumpSession = dumps?.activeSession()
         recording = try {
             WatchRecording(watchScratch)
         } catch (_: IOException) {
@@ -158,12 +162,16 @@ internal class StreamSocket(
         if (heard) {
             val meta = Meta(
                 text.orEmpty(), startedAtMs, CLIENT_NAME, System.currentTimeMillis(),
+                dumpSession = if (deferred) dumpSession else null,
                 watchAudio = deferred,
             )
-            try {
+            val accepted = try {
                 enqueue(meta, audio)
             } catch (_: Exception) {
                 return fail("Could not queue the message")
+            }
+            if (accepted && text != null) {
+                finishedAudio?.let { dumps?.watch(dumpSession, startedAtMs, it, text, live = true) }
             }
         }
         val result = JSONObject().put("type", "done").put("heard", heard)
