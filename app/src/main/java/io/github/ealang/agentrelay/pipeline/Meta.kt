@@ -17,6 +17,8 @@ data class Meta(
     val receivedAtMs: Long,
     val recordingOnly: Boolean = false,
     val deliveryId: String? = null,
+    /** Opt-in generation when this audio was received, never a folder or credential. */
+    val dumpSession: String? = null,
     /** Set internally for deferred watch audio, never inferred from a caller-supplied name. */
     val watchAudio: Boolean = false,
 ) {
@@ -27,6 +29,7 @@ data class Meta(
         .put("received_at_ms", receivedAtMs)
         .put("recording_only", recordingOnly)
         .put("delivery_id", deliveryId)
+        .put("dump_session", dumpSession)
         .put("watch_audio", watchAudio)
 
     companion object {
@@ -37,6 +40,7 @@ data class Meta(
             receivedAtMs = json.optLong("received_at_ms"),
             recordingOnly = json.optBoolean("recording_only"),
             deliveryId = json.stringOrNull("delivery_id"),
+            dumpSession = json.stringOrNull("dump_session"),
             watchAudio = json.optBoolean("watch_audio"),
         )
     }

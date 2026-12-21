@@ -3,6 +3,7 @@ package io.github.ealang.agentrelay.server
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
+import io.github.ealang.agentrelay.dump.RecordingDumps
 import io.github.ealang.agentrelay.pipeline.Meta
 import io.github.ealang.agentrelay.transcribe.Transcriber
 import java.io.ByteArrayInputStream
@@ -34,9 +35,10 @@ class WebhookServer(
      * `worker.wake()`, handed in as a lambda so the server knows nothing
      * about the pipeline. Throwing means "could not queue", answered with a
      * 500 so the sender retries. A finished audio stream is admitted the
-     * same way.
+     * same way. Return false when a retry was already admitted.
      */
-    private val enqueue: (Meta, File?) -> Unit,
+    private val enqueue: (Meta, File?) -> Boolean,
+    private val dumps: RecordingDumps? = null,
     /**
      * Starts transcribing one audio stream, or returns null when no
      * transcription is set up. Asked per stream, so a key saved while the
@@ -50,7 +52,7 @@ class WebhookServer(
     }
 
     override fun openWebSocket(handshake: IHTTPSession): WebSocket =
-        StreamSocket(handshake, token, log, transcribe, watchScratch, enqueue)
+        StreamSocket(handshake, token, log, transcribe, dumps, watchScratch, enqueue)
 
     final override fun serve(session: IHTTPSession): Response {
         // A browser-style client cannot put a header on a WebSocket, so the
@@ -103,6 +105,7 @@ class WebhookServer(
             return reject(Response.Status.PAYLOAD_TOO_LARGE, "body too large")
         }
 
+        val sessionId = dumps?.activeSession()
         // Only NanoHTTPD's temp paths are trusted; never open a form value
         // or the supplied filename. The store must copy before we return.
         val files = HashMap<String, String>()
@@ -114,18 +117,20 @@ class WebhookServer(
         }
 
         val text = session.parameters["transcription"]?.firstOrNull()?.trim()
-        // With "Both", the supplied text wins. Do not store or upload the audio.
-        val recording = if (text.isNullOrBlank()) {
-            files["audio"]?.let { File(it) }?.takeIf { it.isFile && it.length() > 0 }
-                ?: return reject(Response.Status.BAD_REQUEST, "no transcription or recording present")
-        } else null
+        // With "Both", use the supplied text; only an opted-in local dump
+        // needs the attachment. Never send it to the file transcriber.
+        val audio = files["audio"]?.let { File(it) }?.takeIf { it.isFile && it.length() > 0 }
         val expectedSize = session.headers["x-audio-size"]?.toLongOrNull()
-        if (recording != null && expectedSize != null && recording.length() != expectedSize) {
-            return reject(Response.Status.BAD_REQUEST, "recording size mismatch")
-        }
+        val complete = audio != null && (expectedSize == null || audio.length() == expectedSize)
+        val recording = if (text.isNullOrBlank()) {
+            if (audio == null) return reject(Response.Status.BAD_REQUEST, "no transcription or recording present")
+            if (!complete) return reject(Response.Status.BAD_REQUEST, "recording size mismatch")
+            audio
+        } else null
 
         val meta = Meta(
             text = text.orEmpty(),
+            dumpSession = if (recording != null) sessionId else null,
             deliveryId = session.headers["x-index-delivery"]?.trim()?.ifEmpty { null },
             // An ISO-8601 instant ("2026-08-31T22:14:03Z"); epoch
             // milliseconds are accepted too for hand-rolled senders.
@@ -138,7 +143,13 @@ class WebhookServer(
         )
 
         return try {
-            enqueue(meta, recording)
+            val admitted = enqueue(meta, recording)
+            if (admitted && recording == null && complete) {
+                dumps?.index(
+                    sessionId, meta.recordedAtMs.takeIf { it > 0 } ?: meta.receivedAtMs,
+                    audio, meta.text, supplied = true,
+                )
+            }
             json(Response.Status.OK, JSONObject().put("status", "queued"))
         } catch (e: Exception) {
             Log.e(TAG, "Could not enqueue a webhook message", e)

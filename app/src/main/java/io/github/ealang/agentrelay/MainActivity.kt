@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
+import io.github.ealang.agentrelay.dump.DumpFolder
 import io.github.ealang.agentrelay.pipeline.MessageStore
 import io.github.ealang.agentrelay.telegram.TelegramEngine
 import io.github.ealang.agentrelay.ui.AppTheme
@@ -48,6 +50,20 @@ class MainActivity : ComponentActivity() {
     // just never shows in the shade.
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { startServer() }
+
+    private val dumpFolder by lazy { DumpFolder(this) }
+    private val chooseFolder = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            result.data?.data?.let { uri ->
+                try {
+                    dumpFolder.select(uri)
+                    bump()
+                } catch (_: Exception) {
+                    toast("Could not access this folder. Choose another local folder.")
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,6 +101,24 @@ class MainActivity : ComponentActivity() {
             },
             saveSignature = ::saveSignature,
             saveOpenAiKey = ::saveOpenAiKey,
+            chooseDumpFolder = {
+                try {
+                    chooseFolder.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION),
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    toast("Folder picker unavailable")
+                }
+            },
+            setDumpEnabled = {
+                dumpFolder.setEnabled(it)
+                bump()
+            },
             saveModels = { live, file ->
                 Config(this).saveModels(live, file)
                 toast("Transcription models saved.")
@@ -173,6 +207,8 @@ class MainActivity : ComponentActivity() {
             telegramChatTitle = config.telegramChatTitle,
             telegramSignature = config.telegramSignature,
             // Same Keystore caution as the token above.
+            dumpEnabled = dumpFolder.enabled,
+            dumpFolderName = dumpFolder.tree?.let { DocumentsContract.getTreeDocumentId(it) },
             liveModel = config.liveModel,
             fileModel = config.fileModel,
             openAiKeySet = SecretStore.ready && config.openAiKey.isNotEmpty(),
