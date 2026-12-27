@@ -36,8 +36,10 @@ class OpenAiTranscriber(
     private val lock = Any()
     private val resampler = Resampler()
 
-    /** Only completed turns can contribute to the message, never preview deltas. */
-    private val turns = LinkedHashMap<String, String?>()
+    // A completion can arrive before the commit receipt. Only the receipt
+    // identifies the turn to submit; preview deltas never decide this.
+    private var committedId: String? = null
+    private val completed = mutableMapOf<String, String>()
     private var sentAudio = false
     private var finishing = false
     private var over = false
@@ -134,23 +136,26 @@ class OpenAiTranscriber(
             } catch (e: Exception) {
                 return
             }
-            val turn = event.optString("item_id")
-            when (event.optString("type")) {
+            when (val type = event.optString("type")) {
                 "conversation.item.input_audio_transcription.delta" -> {
                     val delta = event.optString("delta")
-                    if (delta.isEmpty()) return
-                    synchronized(lock) {
-                        if (over) return
-                        if (turn !in turns) turns[turn] = null
-                    }
+                    if (delta.isEmpty() || synchronized(lock) { over }) return
                     listener.onDelta(delta)
                 }
-                "conversation.item.input_audio_transcription.completed" -> {
+                "input_audio_buffer.committed",
+                "conversation.item.input_audio_transcription.completed",
+                -> {
+                    val id = (event.opt("item_id") as? String)?.takeIf { it.isNotBlank() } ?: return
                     val final = synchronized(lock) {
-                        if (over) return
-                        turns[turn] = (event.opt("transcript") as? String)?.trim()
-                        if (!finishing || null in turns.values) return
-                        turns.values.joinToString(" ").trim()
+                        if (over || !finishing) return
+                        if (type == "input_audio_buffer.committed") {
+                            if (committedId == null) committedId = id
+                        } else {
+                            completed[id] = (event.opt("transcript") as? String)?.trim() ?: return
+                        }
+                        // Missing or mismatched replies leave the normal finish
+                        // timeout in charge, so the phone can use saved audio.
+                        completed[committedId ?: return] ?: return
                     }
                     end { listener.onDone(final) }
                 }

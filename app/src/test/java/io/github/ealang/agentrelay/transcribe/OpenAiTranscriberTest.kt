@@ -69,6 +69,9 @@ class OpenAiTranscriberTest {
         .put("type", "conversation.item.input_audio_transcription.delta")
         .put("item_id", item).put("delta", text).toString()
 
+    private fun committed(item: String) = JSONObject()
+        .put("type", "input_audio_buffer.committed").put("item_id", item).toString()
+
     private fun completed(item: String, text: String) = JSONObject()
         .put("type", "conversation.item.input_audio_transcription.completed")
         .put("item_id", item).put("transcript", text).toString()
@@ -105,9 +108,51 @@ class OpenAiTranscriberTest {
 
         transcriber.finish()
         assertEquals("input_audio_buffer.commit", received.next().getString("type"))
+        socket.send(committed("a"))
         // The completed transcript replaces the pieces.
         socket.send(completed("a", "Hello, world."))
         assertEquals("done" to "Hello, world.", reports.next())
+    }
+
+    private fun finishRecording(timeoutMs: Long = 5_000): WebSocket {
+        serveWebSocket()
+        val transcriber = start(finishTimeoutMs = timeoutMs)
+        val socket = sockets.next()
+        received.next() // session.update
+        transcriber.audio(ByteArray(3200))
+        received.next() // audio append
+        transcriber.finish()
+        assertEquals("input_audio_buffer.commit", received.next().getString("type"))
+        return socket
+    }
+
+    @Test
+    fun `only the committed item can finish the recording`() {
+        val socket = finishRecording()
+        socket.send(committed("wanted"))
+        socket.send(completed("other", "Unrelated"))
+        socket.send(completed("wanted", " Correct. "))
+        assertEquals("done" to "Correct.", reports.next())
+    }
+
+    @Test
+    fun `early completions wait for the receipt even for silence`() {
+        val socket = finishRecording()
+        socket.send(completed("wanted", ""))
+        socket.send(completed("other", "Unrelated"))
+        assertNull(reports.poll(200, TimeUnit.MILLISECONDS))
+        socket.send(committed("wanted"))
+        assertEquals("done" to "", reports.next())
+    }
+
+    @Test
+    fun `missing or mismatched IDs time out instead of submitting text`() {
+        val socket = finishRecording(timeoutMs = 500)
+        socket.send(committed(""))
+        socket.send(completed("", "Unknown"))
+        socket.send(committed("wanted"))
+        socket.send(completed("other", "Unrelated"))
+        assertEquals("error" to "OpenAI did not answer", reports.next())
     }
 
     @Test
