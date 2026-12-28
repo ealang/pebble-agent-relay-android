@@ -42,7 +42,6 @@ internal class StreamSocket(
     private var transcriber: Transcriber? = null
     private var recording: WatchRecording? = null
     private var finishedAudio: File? = null
-    private var exceedsFileLimit = false
     private var startedAtMs = 0L
     private var outcome = "abandoned"
 
@@ -100,12 +99,7 @@ internal class StreamSocket(
             return fail("audio is not base64")
         }
         try {
-            if (!exceedsFileLimit) recording!!.append(pcm)
-        } catch (_: WatchRecording.TooLong) {
-            // Never upload a prefix. A healthy live session can still finish.
-            exceedsFileLimit = true
-            if (unavailable) return fail(TOO_LONG)
-            log("recording exceeds file limit; live transcription only")
+            recording!!.append(pcm)
         } catch (_: IOException) {
             return fail("Cannot save audio on the phone")
         }
@@ -114,7 +108,7 @@ internal class StreamSocket(
 
     private fun submit() {
         finishedAudio = try {
-            if (exceedsFileLimit) null else recording!!.seal()
+            recording!!.seal()
         } catch (_: IOException) {
             return fail("Could not finish recording")
         }
@@ -137,7 +131,6 @@ internal class StreamSocket(
     @Synchronized
     override fun onError(message: String) {
         if (phase == Phase.CLOSED || unavailable) return
-        if (exceedsFileLimit) return fail(TOO_LONG)
         unavailable = true
         // Never log or forward provider errors that might echo private data.
         log("live transcription unavailable; using file transcription on send")
@@ -151,7 +144,6 @@ internal class StreamSocket(
 
     /** Null = no reliable final answer. Empty = authoritative no speech. */
     private fun admit(text: String?) {
-        if (text == null && exceedsFileLimit) return fail(TOO_LONG)
         val audio = if (text == null) finishedAudio else null
         val deferred = audio != null
         val heard = deferred || !text.isNullOrEmpty()
@@ -215,7 +207,7 @@ internal class StreamSocket(
         // preserve its confirmed recording even if the reply cannot reach it.
         if (phase == Phase.FINISHING) admit(null)
         else if (phase != Phase.CLOSED) discardScratch()
-        val tenths = (recording?.bytes ?: 0) / (WatchRecording.BYTES_PER_SECOND / 10)
+        val tenths = (recording?.bytes ?: 0L) / (WatchRecording.BYTES_PER_SECOND / 10)
         log("stream closed — $outcome, ${tenths / 10}.${tenths % 10} s of audio")
     }
 
@@ -225,7 +217,6 @@ internal class StreamSocket(
 
     companion object {
         private const val VERSION = 2
-        private const val TOO_LONG = "Offline recording exceeds 12 min 30 s"
         const val CLIENT_NAME = "pebble-watch"
         private const val MAX_CLOSE_REASON = 60
     }

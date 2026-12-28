@@ -1,6 +1,9 @@
 package io.github.ealang.agentrelay.transcribe
 
+import io.github.ealang.agentrelay.server.WatchRecording
+import java.io.RandomAccessFile
 import okhttp3.OkHttpClient
+import okio.ByteString.Companion.encodeUtf8
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -62,5 +65,53 @@ class OpenAiFileTranscriberTest {
         for (body in listOf("invalid", """{"error":{"code":"failed"}}""", """{"text":42}""")) {
             assertTrue(result(200, body) is FileTranscription.Failed)
         }
+    }
+
+    @Test
+    fun `long watch recording uploads all samples in order as standalone WAVs`() {
+        val file = temp.newFile("recording.wav")
+        val size = 25_600_002L
+        val cut = 12_800_002L
+        RandomAccessFile(file, "rw").use {
+            it.write(WatchRecording.header(size))
+            it.seek(44 + cut - 2)
+            it.write(byteArrayOf(1, 2, 3, 4))
+            it.seek(44 + size - 1)
+            it.write(5)
+        }
+        for (text in listOf("one", "two")) server.enqueue(MockResponse().setBody("""{"text":"$text"}"""))
+        assertEquals(FileTranscription.Text("one two"), transcriber.transcribe(file, "key", "model"))
+        for ((index, bytes) in listOf(cut, size - cut).withIndex()) {
+            val request = server.takeRequest()
+            assertTrue(request.bodySize < 25_000_000)
+            val body = request.body
+            body.skip(body.indexOf("RIFF".encodeUtf8()))
+            assertTrue(WatchRecording.header(bytes).contentEquals(body.readByteArray(44)))
+            if (index == 0) {
+                body.skip(bytes - 2)
+                assertEquals(0x0102, body.readShort().toInt())
+            } else {
+                assertEquals(0x0304, body.readShort().toInt())
+                body.skip(bytes - 3)
+                assertEquals(5, body.readByte().toInt())
+            }
+            assertEquals(0x0d0a, body.readShort().toInt())
+        }
+        assertEquals(size + 44, file.length())
+    }
+
+    @Test
+    fun `a failed second part never yields a partial transcript`() {
+        val file = temp.newFile("recording.wav")
+        RandomAccessFile(file, "rw").use {
+            it.write(WatchRecording.header(24_000_002))
+            it.setLength(24_000_046)
+        }
+        server.bodyLimit = 1024
+        server.enqueue(MockResponse().setBody("""{"text":"first part"}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(transcriber.transcribe(file, "key", "model") is FileTranscription.Retry)
+        assertEquals(2, server.requestCount)
+        assertEquals(24_000_046L, file.length())
     }
 }

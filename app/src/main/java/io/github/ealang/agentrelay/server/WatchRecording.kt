@@ -20,28 +20,23 @@ internal class WatchRecording(directory: File) : Closeable {
         file.delete()
         throw e
     }
-    var bytes = 0
+    var bytes = 0L
         private set
 
     fun append(pcm: ByteArray) {
-        if (pcm.size > MAX_PCM_BYTES - bytes) throw TooLong()
-        if (bytes == 0) output.seek(44)
+        // RIFF encodes the file size minus eight as an unsigned 32-bit integer.
+        if (36 + bytes + pcm.size > 0xffff_ffffL) throw IOException("WAV too large")
+        if (bytes == 0L) output.seek(HEADER_SIZE.toLong())
         output.write(pcm)
         bytes += pcm.size
     }
 
     /** Chunks may split a sample, but a submitted recording must not. */
     fun seal(): File? {
-        if (bytes == 0) return null
-        if (bytes % 2 != 0 || output.length() != 44L + bytes) throw IOException("Incomplete audio")
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(36 + bytes)
-            .put("WAVEfmt ".toByteArray()).putInt(16)
-            .putShort(1).putShort(1).putInt(16000).putInt(BYTES_PER_SECOND)
-            .putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(bytes)
+        if (bytes == 0L) return null
+        if (bytes % 2 != 0L || output.length() != HEADER_SIZE + bytes) throw IOException("Incomplete audio")
         output.seek(0)
-        output.write(header.array())
+        output.write(header(bytes))
         output.close()
         return file
     }
@@ -54,11 +49,16 @@ internal class WatchRecording(directory: File) : Closeable {
         }
     }
 
-    class TooLong : IOException()
-
     companion object {
         const val BYTES_PER_SECOND = 32000
-        // Bound disk usage and leave room for the multipart file upload.
-        const val MAX_PCM_BYTES = 24_000_000 // 12 min 30 s
+        const val HEADER_SIZE = 44
+
+        fun header(bytes: Long): ByteArray = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt((36 + bytes).toInt())
+            .put("WAVEfmt ".toByteArray()).putInt(16)
+            .putShort(1).putShort(1).putInt(16000).putInt(BYTES_PER_SECOND)
+            .putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(bytes.toInt())
+            .array()
     }
 }

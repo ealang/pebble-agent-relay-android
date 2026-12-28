@@ -436,18 +436,19 @@ class WebhookServerTest {
     }
 
     @Test
-    fun `offline at open queues the original recording`() {
+    fun `offline from the start queues the entire long recording`() {
         val client = offline()
-        client.send(audio(0.1))
+        val chunk = audio(10.0)
+        repeat(80) { client.send(chunk) }
         client.send(JSONObject().put("type", "end"))
         assertTrue(client.next().getBoolean("deferred"))
         val item = MessageStore(temp.root).pending().single()
-        assertEquals(3244L, item.recording.length())
+        assertEquals(25_600_044L, item.recording.length())
         assertTrue(scratch.list()!!.isEmpty())
     }
 
     @Test
-    fun `live recording can exceed the file limit but fallback cannot publish a prefix`() {
+    fun `long recordings can finish live or queue the entire audio on fallback`() {
         val chunk = audio(10.0)
         for (failLive in listOf(false, true)) {
             val client = StreamClient(port)
@@ -455,18 +456,22 @@ class WebhookServerTest {
             client.next()
             val live = transcribers.last()
             live.holdFinal = failLive
-            repeat(WatchRecording.MAX_PCM_BYTES / 320000 + 1) { client.send(chunk) }
+            repeat(80) { client.send(chunk) }
             client.send(JSONObject().put("type", "end"))
             if (failLive) {
                 assertTrue(live.finishing.await(5, java.util.concurrent.TimeUnit.SECONDS))
                 live.listener.onError("connection lost")
-                assertEquals("error", client.next().getString("type"))
+                assertEquals("transcription_unavailable", client.next().getString("type"))
+                assertTrue(client.next().getBoolean("deferred"))
             } else {
                 assertEquals("done", client.next().getString("type"))
             }
             assertTrue(scratch.list()!!.isEmpty())
         }
-        assertEquals("final 24320000 bytes", store.pending().single().meta.text)
+        val items = store.pending()
+        assertEquals(2, items.size)
+        assertEquals("final 25600000 bytes", items.single { !it.meta.watchAudio }.meta.text)
+        assertEquals(25_600_044L, items.single { it.meta.watchAudio }.recording.length())
     }
 
     @Test

@@ -20,8 +20,10 @@ storage. Select queues the completed transcript. If the live connection fails
 or no final result arrives within 10 seconds of Select, Android queues the
 whole recording instead, **not** the partial preview. The file model transcribes
 it when connectivity permits. Cancel discards the recording. Unsubmitted audio
-is not recovered after a process restart. File fallback is limited to 12 minutes
-30 seconds (24 MB of PCM); longer live sessions can still send completed text.
+is not recovered after a process restart. Long watch recordings stay in one queue
+item. Android uploads them in parts of at most 24 MB of PCM and combines the
+transcripts in order before delivery. A failed part retries or parks the whole
+recording, never just the unprocessed tail.
 
 **Sent** means the phone accepted the message, not that Telegram delivered it.
 A watchapp without the offline indicator may show a frozen or blank preview
