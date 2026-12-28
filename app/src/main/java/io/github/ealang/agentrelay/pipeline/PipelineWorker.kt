@@ -82,9 +82,8 @@ class PipelineWorker(
         var blockedOn: String? = null
 
         for (item in store.pending()) {
-            // process() is idempotent — the marker file makes the done step a
-            // cheap skip — so it runs on every pass, even for items already
-            // handed off to Telegram; those wait only for reconciliation.
+            // A partial handoff resumes with the last part's confirmation.
+            // Only a complete handoff lets later items past this one.
             val result = try {
                 process(item)
             } catch (e: Exception) {
@@ -148,16 +147,14 @@ class PipelineWorker(
     }
 
     /**
-     * Advance one item, idempotently. The marker file, not the send, is the
-     * record it ran: an item with `telegram.json` present is already in the
-     * outbox and only awaits confirmation.
+     * A checkpoint without a cursor is a final (or legacy single-message)
+     * handoff. Otherwise re-open the saved text to continue the same item.
      */
     private fun process(item: MessageStore.Item): StepResult {
         if (item.hasProcessorState(PROCESSOR_TELEGRAM)) {
-            if (item.processorState(PROCESSOR_TELEGRAM) == null) {
-                return StepResult.Permanent("Unreadable Telegram checkpoint")
-            }
-            return StepResult.Success // handed off; the caller reconciles
+            val state = item.processorState(PROCESSOR_TELEGRAM)
+                ?: return StepResult.Permanent("Unreadable Telegram checkpoint")
+            if (!state.has(NEXT_OFFSET)) return StepResult.Success
         }
 
         if (item.meta.recordingOnly) {
@@ -205,5 +202,6 @@ class PipelineWorker(
         private const val TAG = "agent-relay"
         const val PROCESSOR_TRANSCRIPTION = "transcription"
         const val PROCESSOR_TELEGRAM = "telegram"
+        const val NEXT_OFFSET = "nextOffset"
     }
 }

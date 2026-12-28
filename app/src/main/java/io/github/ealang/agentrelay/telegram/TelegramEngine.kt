@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * here posts to main, all mutable state is main-thread-confined, and public
  * methods must be called from the main thread unless noted otherwise.
  */
-object TelegramEngine {
+object TelegramEngine : TelegramOutbox {
 
     enum class Stage { OFF, STARTING, PHONE, CODE, PASSWORD, READY, CLOSED }
 
@@ -292,7 +292,7 @@ object TelegramEngine {
      * Delivery is discovered later via [checkSend]. The callback runs on an
      * arbitrary thread.
      */
-    fun sendText(chatId: Long, text: String, onOutcome: (messageId: Long?, problem: String?) -> Unit) {
+    override fun sendText(chatId: Long, text: String, onOutcome: (messageId: Long?, problem: String?) -> Unit) {
         main.post {
             val tdClient = client
             if (tdClient == null || stage != Stage.READY) {
@@ -319,7 +319,7 @@ object TelegramEngine {
      * leaves behind. Any-thread, like [sendText]; callback on an arbitrary
      * thread.
      */
-    fun checkSend(chatId: Long, messageId: Long, onOutcome: (SendState) -> Unit) {
+    override fun checkSend(chatId: Long, messageId: Long, onOutcome: (SendState) -> Unit) {
         main.post {
             val tdClient = client
             if (tdClient == null || stage != Stage.READY) {
@@ -350,7 +350,7 @@ object TelegramEngine {
      * it cannot duplicate. Reports the replacement message id (resending
      * assigns a new one) for the caller to re-record.
      */
-    fun resend(chatId: Long, messageId: Long, onOutcome: (newMessageId: Long?, problem: String?) -> Unit) {
+    override fun resend(chatId: Long, messageId: Long, onOutcome: (newMessageId: Long?, problem: String?) -> Unit) {
         main.post {
             val tdClient = client
             if (tdClient == null || stage != Stage.READY) {

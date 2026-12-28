@@ -48,6 +48,12 @@ Temporary errors hold the queue in order. Failed recordings (for example,
 a missing key) stay on the phone until retried or discarded in **Debug log**.
 Once saved, a transcript is reused on delivery retries.
 
+Long messages are split at Telegram's 4,096-character limit, preferably
+between sentences or words. Only the final part carries the signature.
+The worker waits for confirmation before sending each subsequent part.
+It keeps the original chat and signature across retries and restarts, and
+counts the whole message once after the last part is confirmed.
+
 ## Building
 
 Standard Android Gradle project; Android Studio opens it as is.

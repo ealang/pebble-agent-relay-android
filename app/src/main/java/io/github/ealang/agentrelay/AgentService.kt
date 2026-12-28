@@ -189,14 +189,13 @@ class AgentService : Service() {
                 log.record(event, detail, item)
             }
         }
-        val delivery = TelegramDelivery(this, store)
         val fileTranscriber by lazy { OpenAiFileTranscriber(openAi) }
         val config = Config(this)
 
         worker = PipelineWorker(
             store = store,
             log = workerLog,
-            telegramSender = delivery,
+            telegramSender = TelegramDelivery(store, TelegramEngine, config::telegramChatId, config::telegramSignature),
             transcribe = { fileTranscriber.transcribe(it, config.openAiKey, config.fileModel) },
             onDrainFinished = { report -> main.post { onDrainFinished(report) } },
         ).also {

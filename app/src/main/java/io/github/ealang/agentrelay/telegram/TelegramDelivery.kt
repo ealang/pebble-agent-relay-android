@@ -1,7 +1,5 @@
 package io.github.ealang.agentrelay.telegram
 
-import android.content.Context
-import io.github.ealang.agentrelay.Config
 import io.github.ealang.agentrelay.pipeline.MessageStore
 import io.github.ealang.agentrelay.pipeline.PipelineWorker
 import io.github.ealang.agentrelay.pipeline.ReconcileResult
@@ -10,63 +8,83 @@ import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+/** The asynchronous TDLib calls used by the worker. */
+interface TelegramOutbox {
+    fun sendText(chatId: Long, text: String, onOutcome: (messageId: Long?, problem: String?) -> Unit)
+    fun checkSend(chatId: Long, messageId: Long, onOutcome: (TelegramEngine.SendState) -> Unit)
+    fun resend(chatId: Long, messageId: Long, onOutcome: (newMessageId: Long?, problem: String?) -> Unit)
+}
+
 /**
- * The Telegram side of the pipeline. Handoff and confirmation are separate:
- * [send] records the accepted message id in the item's `telegram.json` and
- * returns — the item stops blocking the queue but *stays* as the visible
- * record that confirmation is owed — and [reconcile], run on every drain, is
- * what finally deletes it. The engine's events carry no payload; the drain
- * discovers what changed by asking TDLib about each handed-off item. Never
- * re-send on a gap: TDLib's own persistent outbox is retrying underneath,
- * and a timeout that re-sends is how duplicates are made. The one retry we
- * ever issue is ResendMessages, which retries the same message and cannot
- * duplicate it.
+ * One queue item may require several Telegram messages. Keep only one part
+ * in flight. A nonfinal checkpoint pins the destination and signature and
+ * tells the next drain where to resume after the outbox confirms that part.
+ * Final handoffs keep the original single-message checkpoint format.
  */
 class TelegramDelivery(
-    context: Context,
     private val store: MessageStore,
+    private val outbox: TelegramOutbox,
+    private val currentChat: () -> Long?,
+    private val currentSignature: () -> String,
 ) : PipelineWorker.TelegramSender {
 
-    private val config = Config(context)
-
-    /** Worker thread. Blocks on TDLib's synchronous answer — local and quick. */
     override fun send(item: MessageStore.Item, text: String): StepResult {
-        // Read at pickup, not at receipt: changing the chat id redirects
-        // queued items — the rescue path for a wrong or missing setting.
-        val chatId = config.telegramChatId
-            ?: return StepResult.Transient("no Telegram chat id is set — save one in the app")
-
-        // Signature read at pickup like the chat id, so editing it applies to
-        // anything still queued. Its own line: it marks provenance, not prose.
-        val signature = config.telegramSignature
-        val message = if (signature.isEmpty()) text else "$text\n$signature"
+        val chatId: Long
+        val signature: String
+        val offset: Int
+        if (item.hasProcessorState(PipelineWorker.PROCESSOR_TELEGRAM)) {
+            val state = item.processorState(PipelineWorker.PROCESSOR_TELEGRAM)
+                ?: return StepResult.Permanent("Unreadable Telegram checkpoint")
+            chatId = state.getLong("chatId")
+            signature = state.getString("signature")
+            offset = state.getInt(PipelineWorker.NEXT_OFFSET)
+            if (offset !in 1 until text.length || text[offset].isLowSurrogate()) {
+                return StepResult.Permanent("Invalid Telegram part offset")
+            }
+            when (val result = check(item, state)) {
+                ReconcileResult.Delivered -> Unit
+                ReconcileResult.Pending -> return waitingForPart()
+                is ReconcileResult.Failed -> return StepResult.Permanent(result.why)
+            }
+        } else {
+            // Settings can still redirect a queued item until the first handoff.
+            chatId = currentChat()
+                ?: return StepResult.Transient("no Telegram chat id is set — save one in the app")
+            signature = currentSignature()
+            offset = 0
+        }
+        val part = TelegramPart.next(text, offset, signature)
+            ?: return StepResult.Permanent("Telegram signature is too long")
 
         var messageId: Long? = null
         var problem: String? = null
         val latch = CountDownLatch(1)
-        TelegramEngine.sendText(chatId, message) { id, why ->
+        outbox.sendText(chatId, part.text) { id, why ->
             messageId = id
             problem = why
             latch.countDown()
         }
         if (!latch.await(ANSWER_TIMEOUT_S, TimeUnit.SECONDS)) {
-            // TDLib answers a SendMessage locally even when offline, so a
-            // silent client is broken, not slow. Nothing was recorded, so a
-            // later retry cannot duplicate — the send never got an id.
+            // No local ID was returned. Keep the previous part's checkpoint.
             return StepResult.Transient("Telegram did not answer")
         }
         val id = messageId
             ?: return StepResult.Transient(problem ?: "Telegram send failed")
 
-        store.writeProcessorState(
-            item,
-            PipelineWorker.PROCESSOR_TELEGRAM,
-            JSONObject()
-                .put("chatId", chatId)
-                .put("messageId", id)
-                .put("handedOffAtMs", System.currentTimeMillis()),
-        )
-        return StepResult.Success
+        val state = JSONObject().put("chatId", chatId)
+        if (part.nextOffset != null) {
+            state.put(PipelineWorker.NEXT_OFFSET, part.nextOffset).put("signature", signature)
+        }
+        checkpoint(item, state, id)
+        return if (part.nextOffset == null) StepResult.Success else waitingForPart()
+    }
+
+    // The delivery event wakes the worker; the retry timer covers a missed event.
+    private fun waitingForPart() = StepResult.Transient("waiting for Telegram part confirmation")
+
+    private fun checkpoint(item: MessageStore.Item, state: JSONObject, id: Long) {
+        state.put("messageId", id).put("handedOffAtMs", System.currentTimeMillis())
+        store.writeProcessorState(item, PipelineWorker.PROCESSOR_TELEGRAM, state)
     }
 
     /**
@@ -80,13 +98,18 @@ class TelegramDelivery(
      */
     override fun reconcile(item: MessageStore.Item): ReconcileResult {
         val state = item.processorState(PipelineWorker.PROCESSOR_TELEGRAM)
-            ?: return ReconcileResult.Pending // caller's bug; stay harmless
+            ?: return ReconcileResult.Failed("Unreadable Telegram checkpoint")
+        return check(item, state)
+    }
+
+    private fun check(item: MessageStore.Item, state: JSONObject): ReconcileResult {
         val chatId = state.optLong("chatId")
         val messageId = state.optLong("messageId")
+        if (chatId == 0L || messageId == 0L) return ReconcileResult.Failed("Invalid Telegram checkpoint")
 
         var outcome: TelegramEngine.SendState = TelegramEngine.SendState.Unknown
         val latch = CountDownLatch(1)
-        TelegramEngine.checkSend(chatId, messageId) { answer ->
+        outbox.checkSend(chatId, messageId) { answer ->
             outcome = answer
             latch.countDown()
         }
@@ -102,7 +125,7 @@ class TelegramDelivery(
 
             is TelegramEngine.SendState.Failed -> {
                 if (!seen.canRetry) return ReconcileResult.Failed(seen.reason)
-                resend(item, chatId, messageId, seen.reason)
+                resend(item, state, seen.reason)
             }
         }
     }
@@ -110,14 +133,13 @@ class TelegramDelivery(
     /** TDLib gave up but says a retry can work: resend and record the new id. */
     private fun resend(
         item: MessageStore.Item,
-        chatId: Long,
-        messageId: Long,
+        state: JSONObject,
         reason: String,
     ): ReconcileResult {
         var newId: Long? = null
         var problem: String? = null
         val latch = CountDownLatch(1)
-        TelegramEngine.resend(chatId, messageId) { id, why ->
+        outbox.resend(state.getLong("chatId"), state.getLong("messageId")) { id, why ->
             newId = id
             problem = why
             latch.countDown()
@@ -130,14 +152,7 @@ class TelegramDelivery(
         // nothing left in the outbox will ever move this item again.
             ?: return ReconcileResult.Failed("$reason; resend refused: ${problem ?: "no answer"}")
 
-        store.writeProcessorState(
-            item,
-            PipelineWorker.PROCESSOR_TELEGRAM,
-            JSONObject()
-                .put("chatId", chatId)
-                .put("messageId", id)
-                .put("handedOffAtMs", System.currentTimeMillis()),
-        )
+        checkpoint(item, state, id)
         return ReconcileResult.Pending
     }
 
